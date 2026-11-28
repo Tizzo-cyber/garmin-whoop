@@ -256,6 +256,174 @@
         .chip-link { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; padding: 9px 15px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card-solid); font-weight: 600; font-size: 14px; color: var(--text-secondary); cursor: pointer; transition: all 0.2s; }
         .chip-link:hover { border-color: var(--accent-green); color: var(--accent-green); }
         .sync-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: 14px; font-size: 14px; background: rgba(217,105,10,0.12); border: 1px solid var(--accent-orange); color: var(--text-primary); display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+
+        /* =====================================================================
+           DESIGN V3 · DURO E POTENTE
+           Gestalt: regioni comuni (bordo netto = stessa famiglia), gerarchia (un solo elemento
+           dominante per schermata), somiglianza (stesso trattamento per stesso ruolo),
+           figura/sfondo (nero pieno su chiaro), allineamento e ritmo a 8 px.
+           ===================================================================== */
+        :root { --volt: #C6FF1A; --ink: #0B0D10; --edge: rgba(255,255,255,0.18); }
+        html[data-theme="light"] {
+            --ink: #0B0D10; --edge: #0B0D10;
+            --bg-base: #E9ECF0; --bg-elevated: #E3E7EC;
+            --text-muted: #4B5666;
+            --accent-green: #07803F; --accent-green-dim: rgba(7,128,63,0.12);
+        }
+        html[data-theme="dark"] {
+            --ink: #07080A; --edge: rgba(255,255,255,0.20);
+            --bg-base: #050607; --bg-primary: #0B0D10; --bg-card-solid: #12151A; --bg-elevated: #1A1E25;
+            --accent-green: #C6FF1A; --accent-green-dim: rgba(198,255,26,0.14);
+        }
+        body, html[data-theme="light"] body { background: var(--bg-base); }
+        html[data-theme="dark"] body { background: var(--bg-base); }
+
+        /* Icone */
+        .ico { display: inline-block; vertical-align: -0.17em; stroke-width: 2.2; flex-shrink: 0; }
+        .nav-icon .ico { stroke-width: 2.3; }
+
+        /* Angoli: decisi e coerenti */
+        .rounded-xl { border-radius: 10px !important; }
+        .rounded-2xl { border-radius: 12px !important; }
+        .rounded-lg { border-radius: 8px !important; }
+
+        /* Titoli e tipografia */
+        .font-display, .view-title, .today-value, h1, h2 { font-family: 'Space Grotesk', 'Inter', sans-serif; }
+        h2 { letter-spacing: -0.01em; }
+        .text-xs.font-semibold, .today-label { letter-spacing: 0.06em; }
+
+        /* Regioni comuni: ogni carta e' un blocco con bordo netto */
+        .glass, .glass-solid, .glass-card, .metric-card, .glass-elevated {
+            background: var(--bg-card-solid); backdrop-filter: none; -webkit-backdrop-filter: none;
+            border: 2px solid var(--edge); border-radius: 12px; box-shadow: none;
+        }
+        html[data-theme="light"] .glass, html[data-theme="light"] .glass-solid, html[data-theme="light"] .glass-card,
+        html[data-theme="light"] .metric-card, html[data-theme="light"] .glass-elevated { background: #fff; box-shadow: none; }
+        .glass-elevated, html[data-theme="light"] .glass-elevated { box-shadow: 5px 5px 0 var(--ink); }
+        html[data-theme="dark"] .glass-elevated { box-shadow: 5px 5px 0 rgba(198,255,26,0.35); }
+        .metric-card:hover, html[data-theme="light"] .metric-card:hover { transform: translate(-1px,-1px); box-shadow: 3px 3px 0 var(--ink); }
+        html[data-theme="dark"] .metric-card:hover { box-shadow: 3px 3px 0 rgba(198,255,26,0.35); }
+        .modal-card { border: 2px solid var(--ink); border-radius: 14px; box-shadow: 8px 8px 0 var(--ink); }
+        html[data-theme="dark"] .modal-card { border-color: var(--edge); box-shadow: 8px 8px 0 rgba(198,255,26,0.3); }
+
+        /* Bottoni: pieni, scattanti, con ombra dura */
+        .btn-primary, .btn-pink, .btn-lou, .btn-ghost, .btn-danger {
+            border: 2px solid var(--ink); border-radius: 10px; font-weight: 800; text-transform: uppercase;
+            letter-spacing: 0.05em; font-size: 14px; transition: transform .08s, box-shadow .08s;
+        }
+        .btn-primary, html[data-theme="light"] .btn-primary {
+            background: var(--volt); color: var(--ink); box-shadow: 4px 4px 0 var(--ink);
+        }
+        .btn-pink, html[data-theme="light"] .btn-pink { background: #FF74B6; color: var(--ink); box-shadow: 4px 4px 0 var(--ink); }
+        .btn-lou, html[data-theme="light"] .btn-lou { background: #8B5CF6; color: #fff; box-shadow: 4px 4px 0 var(--ink); }
+        .btn-primary:hover, .btn-pink:hover, .btn-lou:hover { transform: none; box-shadow: 4px 4px 0 var(--ink); }
+        .btn-primary:active, .btn-pink:active, .btn-lou:active { transform: translate(3px,3px); box-shadow: 1px 1px 0 var(--ink); }
+        .btn-primary:disabled, .btn-pink:disabled, .btn-lou:disabled { box-shadow: none; transform: none; opacity: .45; }
+        html[data-theme="dark"] .btn-primary, html[data-theme="dark"] .btn-pink, html[data-theme="dark"] .btn-lou { border-color: #000; box-shadow: 4px 4px 0 rgba(0,0,0,.7); }
+        .btn-ghost { background: transparent; color: var(--text-primary); border-color: var(--edge); }
+        html[data-theme="light"] .btn-ghost { border-color: var(--ink); color: var(--ink); }
+        .btn-ghost:hover, html[data-theme="light"] .btn-ghost:hover { background: var(--ink); color: #fff; }
+        html[data-theme="dark"] .btn-ghost:hover { background: var(--volt); color: #0B0D10; }
+
+        /* Campi */
+        .input-modern, html[data-theme="light"] .input-modern { border: 2px solid var(--edge); border-radius: 10px; font-weight: 500; }
+        html[data-theme="light"] .input-modern { background: #fff; }
+        .input-modern:focus, html[data-theme="light"] .input-modern:focus { border-color: var(--ink); box-shadow: 0 0 0 3px var(--volt); background: var(--bg-card-solid); }
+        html[data-theme="dark"] .input-modern:focus { border-color: var(--volt); box-shadow: 0 0 0 3px rgba(198,255,26,.25); }
+
+        /* Intestazione di ogni schermata: blocco nero con filo volt */
+        .view-header { background: var(--ink); border-bottom: 3px solid var(--volt); padding: 12px 16px; backdrop-filter: none; -webkit-backdrop-filter: none; }
+        html[data-theme="light"] .view-header { background: var(--ink); }
+        .view-title, .view-title.gradient-text, html[data-theme="light"] .gradient-text.view-title {
+            background: none; -webkit-text-fill-color: #fff; color: #fff; text-transform: uppercase; letter-spacing: 0.05em;
+            font-weight: 800; font-size: 21px;
+        }
+        .view-title::before { background: var(--volt); width: 8px; height: 22px; border-radius: 1px; }
+        .view-header .sync-status { color: rgba(255,255,255,0.72); }
+        .refresh-btn, html[data-theme="light"] .refresh-btn { background: transparent; color: #fff; border: 2px solid rgba(255,255,255,0.35); border-radius: 10px; }
+        .refresh-btn:hover, html[data-theme="light"] .refresh-btn:hover { background: var(--volt); color: var(--ink); border-color: var(--volt); }
+
+        /* Navigazione: barra nera, voce attiva in volt */
+        .bottom-nav, html[data-theme="light"] .bottom-nav { background: var(--ink); border-top: 3px solid var(--volt); box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+        .nav-item-mobile { color: rgba(255,255,255,0.62); border-radius: 10px; position: relative; }
+        .nav-item-mobile .nav-label { text-transform: uppercase; letter-spacing: 0.06em; font-size: 10px; font-weight: 800; }
+        .nav-item-mobile.active { color: var(--volt); background: rgba(198,255,26,0.12); }
+        .nav-item-mobile.active::before { content: ''; position: absolute; top: -9px; left: 22%; right: 22%; height: 4px; background: var(--volt); }
+        .nav-item-mobile.active.sakura { color: #FF8CC6; background: rgba(255,110,180,0.14); }
+        .nav-item-mobile.active.sakura::before { background: #FF8CC6; }
+        .nav-item-mobile.active.lou { color: #B794FF; background: rgba(168,85,247,0.18); }
+        .nav-item-mobile.active.lou::before { background: #B794FF; }
+        .nav-item-mobile.active .nav-icon { transform: none; }
+        .sidebar, html[data-theme="light"] .sidebar { background: var(--ink); border-right: 3px solid var(--volt); }
+        .sidebar .gradient-text { background: none; -webkit-text-fill-color: #fff; color: #fff; font-weight: 800; letter-spacing: 0.08em; }
+        .sidebar .sync-status { color: rgba(255,255,255,0.65); }
+        .nav-item-desktop { color: rgba(255,255,255,0.72); border-radius: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
+        .nav-item-desktop:hover, html[data-theme="light"] .nav-item-desktop:hover { background: rgba(255,255,255,0.08); color: #fff; }
+        .nav-item-desktop.active { background: var(--volt); color: var(--ink); }
+        .nav-item-desktop.active.sakura { background: #FF74B6; color: var(--ink); }
+        .nav-item-desktop.active.lou { background: #8B5CF6; color: #fff; }
+
+        /* Home "Oggi": blocchi neri, numeri grandi (un solo livello dominante) */
+        .today-tile, html[data-theme="light"] .today-tile {
+            background: var(--ink); color: #fff; border: 2px solid var(--ink); border-radius: 12px;
+            box-shadow: 5px 5px 0 var(--tile-color, var(--accent-green)); padding: 14px 12px 18px;
+        }
+        html[data-theme="dark"] .today-tile { background: #12151A; border-color: var(--edge); }
+        .today-tile::after { height: 6px; }
+        .today-label { color: rgba(255,255,255,0.7); font-weight: 800; }
+        .today-value { color: #fff; font-weight: 800; font-size: 38px; letter-spacing: -0.02em; }
+        .today-unit, .today-sub { color: rgba(255,255,255,0.7); }
+        .today-grid { gap: 12px; }
+        /* i riquadri "totale" dentro le carte (wizard, piano) restano leggibili */
+        .glass-elevated .today-value { color: var(--text-primary); }
+        .glass-elevated .today-label { color: var(--text-muted); }
+
+        /* Chip e scorciatoie */
+        .chip-link, html[data-theme="light"] .chip-link { border: 2px solid var(--edge); border-radius: 8px; background: var(--bg-card-solid); font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; font-size: 12px; color: var(--text-primary); }
+        html[data-theme="light"] .chip-link { border-color: var(--ink); background: #fff; }
+        .chip-link:hover, html[data-theme="light"] .chip-link:hover { background: var(--volt); border-color: var(--ink); color: var(--ink); }
+        .sync-banner { border-radius: 10px; border: 2px solid var(--ink); background: #FFD84D; color: var(--ink); font-weight: 600; }
+        html[data-theme="dark"] .sync-banner { border-color: #FFD84D; background: rgba(255,216,77,0.14); color: #FFE680; }
+
+        /* Barre di avanzamento: piene e squadrate */
+        .progress-track { height: 10px; border-radius: 3px; background: var(--bg-elevated); border: 1.5px solid var(--edge); }
+        html[data-theme="light"] .progress-track { border-color: var(--ink); background: #fff; }
+        .progress-fill { border-radius: 0; }
+
+        /* Chat */
+        .chat-bubble { border-radius: 12px; }
+        .chat-ai, html[data-theme="light"] .chat-ai { border: 2px solid var(--edge); border-left-width: 6px; border-radius: 12px; background: var(--bg-card-solid); }
+        html[data-theme="light"] .chat-ai { border-color: var(--ink); background: #fff; }
+        .chat-ai.sensei { border-left-color: var(--accent-green); }
+        html[data-theme="light"] .chat-ai.sensei { border-left-color: #00B25A; }
+        .chat-ai.sakura { border-left-color: #FF74B6; }
+        .chat-ai.lou { border-left-color: #8B5CF6; }
+        .chat-user, html[data-theme="light"] .chat-user { background: var(--ink); border: 2px solid var(--ink); border-radius: 12px; color: #fff; }
+        html[data-theme="dark"] .chat-user { background: var(--volt); border-color: var(--volt); }
+        .chat-user, .chat-user * { color: #fff !important; }
+        html[data-theme="dark"] .chat-user, html[data-theme="dark"] .chat-user * { color: #0B0D10 !important; }
+
+        /* Dettagli */
+        .ring-white { --tw-ring-color: var(--volt) !important; }
+        .gradient-text { background: linear-gradient(135deg, var(--accent-green), var(--accent-blue)); -webkit-background-clip: text; background-clip: text; }
+        ::-webkit-scrollbar-thumb { background: var(--edge); }
+        :focus-visible { outline: 3px solid var(--volt); outline-offset: 2px; box-shadow: 0 0 0 5px var(--ink); }
+        input:focus-visible { outline: none; box-shadow: none; }
+        /* barra in basso: le voci si dividono la larghezza, niente scorrimento laterale */
+        .bottom-nav > div { justify-content: space-between !important; gap: 2px !important; padding: 0 4px !important; overflow-x: hidden !important; }
+        .nav-item-mobile { min-width: 0 !important; flex: 1 1 0; padding: 6px 2px !important; }
+        .view-title { gap: 8px; }
+        @media (max-width: 440px) { .today-value { font-size: 29px; } .today-unit { font-size: 12px; } .today-tile { padding: 12px 10px 16px; } .today-label { font-size: 11px; } }
+        .chat-head { background: var(--ink); border-bottom: 3px solid var(--volt); }
+        .chat-head p { color: rgba(255,255,255,0.72) !important; }
+        .chat-head .glass-solid { background: transparent !important; border: 2px solid rgba(255,255,255,0.4) !important; color: #fff !important; box-shadow: none !important; }
+        .chat-head .glass-solid:hover { background: var(--volt) !important; color: var(--ink) !important; border-color: var(--volt) !important; }
+        .chat-head .bg-\[var\(--accent-green-dim\)\] { background: var(--volt) !important; color: var(--ink) !important; }
+        .view-title .ico { stroke-width: 2.4; }
+        /* selezioni attive: volt pieno con testo nero (leggibile in chiaro e scuro) */
+        .bg-\[var\(--accent-green\)\] { background: var(--volt) !important; color: var(--ink) !important; border: 2px solid var(--ink); }
+        html[data-theme="dark"] .bg-\[var\(--accent-green\)\] { border-color: var(--volt); }
+        .bg-\[var\(--accent-lou\)\] { border: 2px solid var(--ink); }
     </style>
 </head>
 <body>
@@ -264,6 +432,47 @@
     <script type="text/babel">
         const { useState, useEffect, useRef, useCallback, createContext, useContext } = React;
         const API = '';
+        
+        // ==================== ICONE (sostituiscono le emoji) ====================
+        // Disegni Lucide (licenza ISC) incorporati: nessuna dipendenza esterna.
+        const ICONS = {"House":[["path",{"d":"M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"}],["path",{"d":"M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"}]],"ChartColumn":[["path",{"d":"M3 3v16a2 2 0 0 0 2 2h16"}],["path",{"d":"M18 17V9"}],["path",{"d":"M13 17V5"}],["path",{"d":"M8 17v-3"}]],"ChartNoAxesColumn":[["line",{"x1":"18","x2":"18","y1":"20","y2":"10"}],["line",{"x1":"12","x2":"12","y1":"20","y2":"4"}],["line",{"x1":"6","x2":"6","y1":"20","y2":"14"}]],"BarChart3":[["path",{"d":"M3 3v16a2 2 0 0 0 2 2h16"}],["path",{"d":"M18 17V9"}],["path",{"d":"M13 17V5"}],["path",{"d":"M8 17v-3"}]],"TrendingUp":[["polyline",{"points":"22 7 13.5 15.5 8.5 10.5 2 17"}],["polyline",{"points":"16 7 22 7 22 13"}]],"CalendarDays":[["path",{"d":"M8 2v4"}],["path",{"d":"M16 2v4"}],["rect",{"width":"18","height":"18","x":"3","y":"4","rx":"2"}],["path",{"d":"M3 10h18"}],["path",{"d":"M8 14h.01"}],["path",{"d":"M12 14h.01"}],["path",{"d":"M16 14h.01"}],["path",{"d":"M8 18h.01"}],["path",{"d":"M12 18h.01"}],["path",{"d":"M16 18h.01"}]],"Footprints":[["path",{"d":"M4 16v-2.38C4 11.5 2.97 10.5 3 8c.03-2.72 1.49-6 4.5-6C9.37 2 10 3.8 10 5.5c0 3.11-2 5.66-2 8.68V16a2 2 0 1 1-4 0Z"}],["path",{"d":"M20 20v-2.38c0-2.12 1.03-3.12 1-5.62-.03-2.72-1.49-6-4.5-6C14.63 6 14 7.8 14 9.5c0 3.11 2 5.66 2 8.68V20a2 2 0 1 0 4 0Z"}],["path",{"d":"M16 17h4"}],["path",{"d":"M4 13h4"}]],"Utensils":[["path",{"d":"M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"}],["path",{"d":"M7 2v20"}],["path",{"d":"M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"}]],"Dumbbell":[["path",{"d":"M14.4 14.4 9.6 9.6"}],["path",{"d":"M18.657 21.485a2 2 0 1 1-2.829-2.828l-1.767 1.768a2 2 0 1 1-2.829-2.829l6.364-6.364a2 2 0 1 1 2.829 2.829l-1.768 1.767a2 2 0 1 1 2.828 2.829z"}],["path",{"d":"m21.5 21.5-1.4-1.4"}],["path",{"d":"M3.9 3.9 2.5 2.5"}],["path",{"d":"M6.404 12.768a2 2 0 1 1-2.829-2.829l1.768-1.767a2 2 0 1 1-2.828-2.829l2.828-2.828a2 2 0 1 1 2.829 2.828l1.767-1.768a2 2 0 1 1 2.829 2.829z"}]],"Flower2":[["path",{"d":"M12 5a3 3 0 1 1 3 3m-3-3a3 3 0 1 0-3 3m3-3v1M9 8a3 3 0 1 0 3 3M9 8h1m5 0a3 3 0 1 1-3 3m3-3h-1m-2 3v-1"}],["circle",{"cx":"12","cy":"8","r":"2"}],["path",{"d":"M12 10v12"}],["path",{"d":"M12 22c4.2 0 7-1.667 7-5-4.2 0-7 1.667-7 5Z"}],["path",{"d":"M12 22c-4.2 0-7-1.667-7-5 4.2 0 7 1.667 7 5Z"}]],"Brain":[["path",{"d":"M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"}],["path",{"d":"M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"}],["path",{"d":"M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"}],["path",{"d":"M17.599 6.5a3 3 0 0 0 .399-1.375"}],["path",{"d":"M6.003 5.125A3 3 0 0 0 6.401 6.5"}],["path",{"d":"M3.477 10.896a4 4 0 0 1 .585-.396"}],["path",{"d":"M19.938 10.5a4 4 0 0 1 .585.396"}],["path",{"d":"M6 18a4 4 0 0 1-1.967-.516"}],["path",{"d":"M19.967 17.484A4 4 0 0 1 18 18"}]],"Settings":[["path",{"d":"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"}],["circle",{"cx":"12","cy":"12","r":"3"}]],"Scale":[["path",{"d":"m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"}],["path",{"d":"m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"}],["path",{"d":"M7 21h10"}],["path",{"d":"M12 3v18"}],["path",{"d":"M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"}]],"RefreshCw":[["path",{"d":"M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"}],["path",{"d":"M21 3v5h-5"}],["path",{"d":"M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"}],["path",{"d":"M8 16H3v5"}]],"Volume2":[["path",{"d":"M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"}],["path",{"d":"M16 9a5 5 0 0 1 0 6"}],["path",{"d":"M19.364 18.364a9 9 0 0 0 0-12.728"}]],"VolumeX":[["path",{"d":"M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"}],["line",{"x1":"22","x2":"16","y1":"9","y2":"15"}],["line",{"x1":"16","x2":"22","y1":"9","y2":"15"}]],"Mic":[["path",{"d":"M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"}],["path",{"d":"M19 10v2a7 7 0 0 1-14 0v-2"}],["line",{"x1":"12","x2":"12","y1":"19","y2":"22"}]],"Square":[["rect",{"width":"18","height":"18","x":"3","y":"3","rx":"2"}]],"Send":[["path",{"d":"M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"}],["path",{"d":"m21.854 2.147-10.94 10.939"}]],"Camera":[["path",{"d":"M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"}],["circle",{"cx":"12","cy":"13","r":"3"}]],"Search":[["circle",{"cx":"11","cy":"11","r":"8"}],["path",{"d":"m21 21-4.3-4.3"}]],"X":[["path",{"d":"M18 6 6 18"}],["path",{"d":"m6 6 12 12"}]],"Zap":[["path",{"d":"M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"}]],"Flame":[["path",{"d":"M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"}]],"Moon":[["path",{"d":"M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"}]],"BedDouble":[["path",{"d":"M2 20v-8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8"}],["path",{"d":"M4 10V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4"}],["path",{"d":"M12 4v6"}],["path",{"d":"M2 18h20"}]],"Heart":[["path",{"d":"M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"}]],"HeartPulse":[["path",{"d":"M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"}],["path",{"d":"M3.22 12H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27"}]],"BatteryCharging":[["path",{"d":"M15 7h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2"}],["path",{"d":"M6 7H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h1"}],["path",{"d":"m11 7-3 5h4l-3 5"}],["line",{"x1":"22","x2":"22","y1":"11","y2":"13"}]],"Gauge":[["path",{"d":"m12 14 4-4"}],["path",{"d":"M3.34 19a10 10 0 1 1 17.32 0"}]],"Wind":[["path",{"d":"M12.8 19.6A2 2 0 1 0 14 16H2"}],["path",{"d":"M17.5 8a2.5 2.5 0 1 1 2 4H2"}],["path",{"d":"M9.8 4.4A2 2 0 1 1 11 8H2"}]],"Dna":[["path",{"d":"m10 16 1.5 1.5"}],["path",{"d":"m14 8-1.5-1.5"}],["path",{"d":"M15 2c-1.798 1.998-2.518 3.995-2.807 5.993"}],["path",{"d":"m16.5 10.5 1 1"}],["path",{"d":"m17 6-2.891-2.891"}],["path",{"d":"M2 15c6.667-6 13.333 0 20-6"}],["path",{"d":"m20 9 .891.891"}],["path",{"d":"M3.109 14.109 4 15"}],["path",{"d":"m6.5 12.5 1 1"}],["path",{"d":"m7 18 2.891 2.891"}],["path",{"d":"M9 22c1.798-1.998 2.518-3.995 2.807-5.993"}]],"Ruler":[["path",{"d":"M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"}],["path",{"d":"m14.5 12.5 2-2"}],["path",{"d":"m11.5 9.5 2-2"}],["path",{"d":"m8.5 6.5 2-2"}],["path",{"d":"m17.5 15.5 2-2"}]],"Timer":[["line",{"x1":"10","x2":"14","y1":"2","y2":"2"}],["line",{"x1":"12","x2":"15","y1":"14","y2":"11"}],["circle",{"cx":"12","cy":"14","r":"8"}]],"Lightbulb":[["path",{"d":"M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"}],["path",{"d":"M9 18h6"}],["path",{"d":"M10 22h4"}]],"Target":[["circle",{"cx":"12","cy":"12","r":"10"}],["circle",{"cx":"12","cy":"12","r":"6"}],["circle",{"cx":"12","cy":"12","r":"2"}]],"Salad":[["path",{"d":"M7 21h10"}],["path",{"d":"M12 21a9 9 0 0 0 9-9H3a9 9 0 0 0 9 9Z"}],["path",{"d":"M11.38 12a2.4 2.4 0 0 1-.4-4.77 2.4 2.4 0 0 1 3.2-2.77 2.4 2.4 0 0 1 3.47-.63 2.4 2.4 0 0 1 3.37 3.37 2.4 2.4 0 0 1-1.1 3.7 2.51 2.51 0 0 1 .03 1.1"}],["path",{"d":"m13 12 4-4"}],["path",{"d":"M10.9 7.25A3.99 3.99 0 0 0 4 10c0 .73.2 1.41.54 2"}]],"Fish":[["path",{"d":"M6.5 12c.94-3.46 4.94-6 8.5-6 3.56 0 6.06 2.54 7 6-.94 3.47-3.44 6-7 6s-7.56-2.53-8.5-6Z"}],["path",{"d":"M18 12v.5"}],["path",{"d":"M16 17.93a9.77 9.77 0 0 1 0-11.86"}],["path",{"d":"M7 10.67C7 8 5.58 5.97 2.73 5.5c-1 1.5-1 5 .23 6.5-1.24 1.5-1.24 5-.23 6.5C5.58 18.03 7 16 7 13.33"}],["path",{"d":"M10.46 7.26C10.2 5.88 9.17 4.24 8 3h5.8a2 2 0 0 1 1.98 1.67l.23 1.4"}],["path",{"d":"m16.01 17.93-.23 1.4A2 2 0 0 1 13.8 21H9.5a5.96 5.96 0 0 0 1.49-3.98"}]],"Egg":[["path",{"d":"M12 22c6.23-.05 7.87-5.57 7.5-10-.36-4.34-3.95-9.96-7.5-10-3.55.04-7.14 5.66-7.5 10-.37 4.43 1.27 9.95 7.5 10z"}]],"Sprout":[["path",{"d":"M7 20h10"}],["path",{"d":"M10 20c5.5-2.5.8-6.4 3-10"}],["path",{"d":"M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z"}],["path",{"d":"M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z"}]],"CupSoda":[["path",{"d":"m6 8 1.75 12.28a2 2 0 0 0 2 1.72h4.54a2 2 0 0 0 2-1.72L18 8"}],["path",{"d":"M5 8h14"}],["path",{"d":"M7 15a6.47 6.47 0 0 1 5 0 6.47 6.47 0 0 0 5 0"}],["path",{"d":"m12 8 1-6h2"}]],"Cookie":[["path",{"d":"M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"}],["path",{"d":"M8.5 8.5v.01"}],["path",{"d":"M16 15.5v.01"}],["path",{"d":"M12 12v.01"}],["path",{"d":"M11 17v.01"}],["path",{"d":"M7 14v.01"}]],"Apple":[["path",{"d":"M12 20.94c1.5 0 2.75 1.06 4 1.06 3 0 6-8 6-12.22A4.91 4.91 0 0 0 17 5c-2.22 0-4 1.44-5 2-1-.56-2.78-2-5-2a4.9 4.9 0 0 0-5 4.78C2 14 5 22 8 22c1.25 0 2.5-1.06 4-1.06Z"}],["path",{"d":"M10 2c1 .5 2 2 2 5"}]],"Sunrise":[["path",{"d":"M12 2v8"}],["path",{"d":"m4.93 10.93 1.41 1.41"}],["path",{"d":"M2 18h2"}],["path",{"d":"M20 18h2"}],["path",{"d":"m19.07 10.93-1.41 1.41"}],["path",{"d":"M22 22H2"}],["path",{"d":"m8 6 4-4 4 4"}],["path",{"d":"M16 18a4 4 0 0 0-8 0"}]],"Sun":[["circle",{"cx":"12","cy":"12","r":"4"}],["path",{"d":"M12 2v2"}],["path",{"d":"M12 20v2"}],["path",{"d":"m4.93 4.93 1.41 1.41"}],["path",{"d":"m17.66 17.66 1.41 1.41"}],["path",{"d":"M2 12h2"}],["path",{"d":"M20 12h2"}],["path",{"d":"m6.34 17.66-1.41 1.41"}],["path",{"d":"m19.07 4.93-1.41 1.41"}]],"Watch":[["circle",{"cx":"12","cy":"12","r":"6"}],["polyline",{"points":"12 10 12 12 13 13"}],["path",{"d":"m16.13 7.66-.81-4.05a2 2 0 0 0-2-1.61h-2.68a2 2 0 0 0-2 1.61l-.78 4.05"}],["path",{"d":"m7.88 16.36.8 4a2 2 0 0 0 2 1.61h2.72a2 2 0 0 0 2-1.61l.81-4.05"}]],"Palette":[["circle",{"cx":"13.5","cy":"6.5","r":".5","fill":"currentColor"}],["circle",{"cx":"17.5","cy":"10.5","r":".5","fill":"currentColor"}],["circle",{"cx":"8.5","cy":"7.5","r":".5","fill":"currentColor"}],["circle",{"cx":"6.5","cy":"12.5","r":".5","fill":"currentColor"}],["path",{"d":"M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"}]],"Lock":[["rect",{"width":"18","height":"11","x":"3","y":"11","rx":"2","ry":"2"}],["path",{"d":"M7 11V7a5 5 0 0 1 10 0v4"}]],"TriangleAlert":[["path",{"d":"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"}],["path",{"d":"M12 9v4"}],["path",{"d":"M12 17h.01"}]],"AlertTriangle":[["path",{"d":"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"}],["path",{"d":"M12 9v4"}],["path",{"d":"M12 17h.01"}]],"Check":[["path",{"d":"M20 6 9 17l-5-5"}]],"CircleCheck":[["circle",{"cx":"12","cy":"12","r":"10"}],["path",{"d":"m9 12 2 2 4-4"}]],"Trash2":[["path",{"d":"M3 6h18"}],["path",{"d":"M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"}],["path",{"d":"M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"}],["line",{"x1":"10","x2":"10","y1":"11","y2":"17"}],["line",{"x1":"14","x2":"14","y1":"11","y2":"17"}]],"Plus":[["path",{"d":"M5 12h14"}],["path",{"d":"M12 5v14"}]],"Sparkles":[["path",{"d":"M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"}],["path",{"d":"M20 3v4"}],["path",{"d":"M22 5h-4"}],["path",{"d":"M4 17v2"}],["path",{"d":"M5 18H3"}]],"Microscope":[["path",{"d":"M6 18h8"}],["path",{"d":"M3 22h18"}],["path",{"d":"M14 22a7 7 0 1 0 0-14h-1"}],["path",{"d":"M9 14h2"}],["path",{"d":"M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2Z"}],["path",{"d":"M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"}]],"ArrowDown":[["path",{"d":"M12 5v14"}],["path",{"d":"m19 12-7 7-7-7"}]],"ArrowUp":[["path",{"d":"m5 12 7-7 7 7"}],["path",{"d":"M12 19V5"}]],"ArrowRight":[["path",{"d":"M5 12h14"}],["path",{"d":"m12 5 7 7-7 7"}]],"ArrowLeft":[["path",{"d":"m12 19-7-7 7-7"}],["path",{"d":"M19 12H5"}]],"Bike":[["circle",{"cx":"18.5","cy":"17.5","r":"3.5"}],["circle",{"cx":"5.5","cy":"17.5","r":"3.5"}],["circle",{"cx":"15","cy":"5","r":"1"}],["path",{"d":"M12 17.5V14l-3-3 4-3 2 3h2"}]],"Waves":[["path",{"d":"M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"}],["path",{"d":"M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"}],["path",{"d":"M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"}]],"Mountain":[["path",{"d":"m8 3 4 8 5-5 5 15H2L8 3z"}]],"PersonStanding":[["circle",{"cx":"12","cy":"5","r":"1"}],["path",{"d":"m9 20 3-6 3 6"}],["path",{"d":"m6 8 6 2 6-2"}],["path",{"d":"M12 10v4"}]],"Bot":[["path",{"d":"M12 8V4H8"}],["rect",{"width":"16","height":"12","x":"4","y":"8","rx":"2"}],["path",{"d":"M2 14h2"}],["path",{"d":"M20 14h2"}],["path",{"d":"M15 13v2"}],["path",{"d":"M9 13v2"}]],"Users":[["path",{"d":"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"}],["circle",{"cx":"9","cy":"7","r":"4"}],["path",{"d":"M22 21v-2a4 4 0 0 0-3-3.87"}],["path",{"d":"M16 3.13a4 4 0 0 1 0 7.75"}]],"Smile":[["circle",{"cx":"12","cy":"12","r":"10"}],["path",{"d":"M8 14s1.5 2 4 2 4-2 4-2"}],["line",{"x1":"9","x2":"9.01","y1":"9","y2":"9"}],["line",{"x1":"15","x2":"15.01","y1":"9","y2":"9"}]],"Frown":[["circle",{"cx":"12","cy":"12","r":"10"}],["path",{"d":"M16 16s-1.5-2-4-2-4 2-4 2"}],["line",{"x1":"9","x2":"9.01","y1":"9","y2":"9"}],["line",{"x1":"15","x2":"15.01","y1":"9","y2":"9"}]],"OctagonAlert":[["path",{"d":"M12 16h.01"}],["path",{"d":"M12 8v4"}],["path",{"d":"M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z"}]],"OctagonX":[["path",{"d":"m15 9-6 6"}],["path",{"d":"M2.586 16.726A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2h6.624a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586z"}],["path",{"d":"m9 9 6 6"}]],"Pencil":[["path",{"d":"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"}],["path",{"d":"m15 5 4 4"}]],"Save":[["path",{"d":"M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"}],["path",{"d":"M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"}],["path",{"d":"M7 3v4a1 1 0 0 0 1 1h7"}]],"MessageCircle":[["path",{"d":"M7.9 20A9 9 0 1 0 4 16.1L2 22Z"}]],"PartyPopper":[["path",{"d":"M5.8 11.3 2 22l10.7-3.79"}],["path",{"d":"M4 3h.01"}],["path",{"d":"M22 8h.01"}],["path",{"d":"M15 2h.01"}],["path",{"d":"M22 20h.01"}],["path",{"d":"m22 2-2.24.75a2.9 2.9 0 0 0-1.96 3.12c.1.86-.57 1.63-1.45 1.63h-.38c-.86 0-1.6.6-1.76 1.44L14 10"}],["path",{"d":"m22 13-.82-.33c-.86-.34-1.82.2-1.98 1.11c-.11.7-.72 1.22-1.43 1.22H17"}],["path",{"d":"m11 2 .33.82c.34.86-.2 1.82-1.11 1.98C9.52 4.9 9 5.52 9 6.23V7"}],["path",{"d":"M11 13c1.93 1.93 2.83 4.17 2 5-.83.83-3.07-.07-5-2-1.93-1.93-2.83-4.17-2-5 .83-.83 3.07.07 5 2Z"}]],"Beef":[["circle",{"cx":"12.5","cy":"8.5","r":"2.5"}],["path",{"d":"M12.5 2a6.5 6.5 0 0 0-6.22 4.6c-1.1 3.13-.78 3.9-3.18 6.08A3 3 0 0 0 5 18c4 0 8.4-1.8 11.4-4.3A6.5 6.5 0 0 0 12.5 2Z"}],["path",{"d":"m18.5 6 2.19 4.5a6.48 6.48 0 0 1 .31 2 6.49 6.49 0 0 1-2.6 5.2C15.4 20.2 11 22 7 22a3 3 0 0 1-2.68-1.66L2.4 16.5"}]],"Wheat":[["path",{"d":"M2 22 16 8"}],["path",{"d":"M3.47 12.53 5 11l1.53 1.53a3.5 3.5 0 0 1 0 4.94L5 19l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z"}],["path",{"d":"M7.47 8.53 9 7l1.53 1.53a3.5 3.5 0 0 1 0 4.94L9 15l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z"}],["path",{"d":"M11.47 4.53 13 3l1.53 1.53a3.5 3.5 0 0 1 0 4.94L13 11l-1.53-1.53a3.5 3.5 0 0 1 0-4.94Z"}],["path",{"d":"M20 2h2v2a4 4 0 0 1-4 4h-2V6a4 4 0 0 1 4-4Z"}],["path",{"d":"M11.47 17.47 13 19l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L5 19l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z"}],["path",{"d":"M15.47 13.47 17 15l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L9 15l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z"}],["path",{"d":"M19.47 9.47 21 11l-1.53 1.53a3.5 3.5 0 0 1-4.94 0L13 11l1.53-1.53a3.5 3.5 0 0 1 4.94 0Z"}]],"Droplet":[["path",{"d":"M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"}]],"Activity":[["path",{"d":"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"}]],"Croissant":[["path",{"d":"m4.6 13.11 5.79-3.21c1.89-1.05 4.79 1.78 3.71 3.71l-3.22 5.81C8.8 23.16.79 15.23 4.6 13.11Z"}],["path",{"d":"m10.5 9.5-1-2.29C9.2 6.48 8.8 6 8 6H4.5C2.79 6 2 6.5 2 8.5a7.71 7.71 0 0 0 2 4.83"}],["path",{"d":"M8 6c0-1.55.24-4-2-4-2 0-2.5 2.17-2.5 4"}],["path",{"d":"m14.5 13.5 2.29 1c.73.3 1.21.7 1.21 1.5v3.5c0 1.71-.5 2.5-2.5 2.5a7.71 7.71 0 0 1-4.83-2"}],["path",{"d":"M18 16c1.55 0 4-.24 4 2 0 2-2.17 2.5-4 2.5"}]]};
+        const EMOJI_ICON = {"⚠": "TriangleAlert", "🥋": "Dumbbell", "✓": "Check", "✅": "CircleCheck", "🔥": "Flame", "🧠": "Brain", "→": "ArrowRight", "←": "ArrowLeft", "🌸": "Flower2", "🔄": "RefreshCw", "❤": "Heart", "💚": "Heart", "😴": "Moon", "⚡": "Zap", "🏃": "Activity", "👟": "Footprints", "🔋": "BatteryCharging", "📷": "Camera", "🍽": "Utensils", "😤": "Gauge", "📈": "TrendingUp", "⚖": "Scale", "💪": "Dumbbell", "🌙": "Moon", "📅": "CalendarDays", "📊": "ChartColumn", "🧬": "Dna", "🎯": "Target", "🔬": "Microscope", "⏹": "Square", "🥤": "CupSoda", "🍪": "Cookie", "☀": "Sun", "🔍": "Search", "🤖": "Bot", "⌚": "Watch", "🫁": "Wind", "💓": "HeartPulse", "📏": "Ruler", "⏱": "Timer", "🦵": "Activity", "🚴": "Bike", "🏊": "Waves", "🚶": "Footprints", "🥾": "Mountain", "🧘": "PersonStanding", "🔊": "Volume2", "🔇": "VolumeX", "🌅": "Sunrise", "🍎": "Apple", "😊": "Smile", "😰": "Frown", "👥": "Users", "🛑": "OctagonAlert", "↓": "ArrowDown", "↑": "ArrowUp", "⬇": "ArrowDown", "⬆": "ArrowUp", "➡": "ArrowRight", "💡": "Lightbulb", "🎤": "Mic", "➤": "Send", "➕": "Plus", "🗑": "Trash2", "🥩": "Beef", "🍞": "Croissant", "🧈": "Droplet", "✏": "Pencil", "💬": "MessageCircle", "💾": "Save", "🔮": "Sparkles", "🎨": "Palette", "🥗": "Salad", "🐟": "Fish", "🥚": "Egg", "🌱": "Sprout", "🎉": "PartyPopper", "🔒": "Lock", "⚙": "Settings", "🏠": "House", "✕": "X"};
+        const Ico = ({ n, size, className, style }) => {
+            const node = ICONS[n];
+            if (!node) return null;
+            return React.createElement('svg', { className: 'ico ' + (className || ''), viewBox: '0 0 24 24', width: size || '1.15em', height: size || '1.15em',
+                fill: 'none', stroke: 'currentColor', strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true', style },
+                ...node.map(([tag, attrs], i) => React.createElement(tag, { ...attrs, key: i })));
+        };
+        const _escRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const EMOJI_SRC = Object.keys(EMOJI_ICON).sort((a, b) => b.length - a.length).map(k => _escRe(k) + '\\uFE0F?').join('|');
+        const EMOJI_TEST = new RegExp(EMOJI_SRC);
+        const iconify = (str) => {
+            const re = new RegExp(EMOJI_SRC, 'g');
+            const out = []; let last = 0, m;
+            while ((m = re.exec(str))) {
+                if (m.index > last) out.push(str.slice(last, m.index));
+                out.push(React.createElement(Ico, { n: EMOJI_ICON[m[0].replace(/\uFE0F/g, '')] }));
+                last = m.index + m[0].length;
+            }
+            if (last < str.length) out.push(str.slice(last));
+            return out;
+        };
+        // Ogni testo con un'emoji nota diventa testo + icona, in tutta l'app (tranne messaggi dei coach e campi di scrittura)
+        const _ce = React.createElement;
+        const _NO_ICON_TAGS = new Set(['input', 'textarea', 'option', 'script', 'style', 'title', 'canvas', 'text', 'tspan']);
+        React.createElement = function (type, props, ...children) {
+            if (typeof type === 'string' && children.length && !_NO_ICON_TAGS.has(type) &&
+                !(props && typeof props.className === 'string' && props.className.includes('whitespace-pre-wrap'))) {
+                let changed = false; const out = [];
+                for (const c of children) {
+                    if (typeof c === 'string' && EMOJI_TEST.test(c)) { out.push(...iconify(c)); changed = true; } else out.push(c);
+                }
+                if (changed) return _ce.call(React, type, props, ...out);
+            }
+            return _ce.apply(React, arguments);
+        };
+
         
         // ==================== GLOBAL CONTEXT ====================
         
@@ -1320,7 +1529,7 @@
             
             return (
                 <div className={`h-full flex flex-col ${isLou ? 'bg-gradient-lou' : (isSakura ? 'bg-gradient-sakura' : 'bg-gradient-sensei')}`}>
-                    <div className="flex-shrink-0 px-4 py-3 border-b border-[var(--border)]">
+                    <div className="chat-head flex-shrink-0 px-4 py-3">
                         <div className="flex items-center gap-3">
                             {isLou ? (
                                 <img src="/lou.jpg" alt="Lou" className="w-10 h-10 rounded-full object-cover" />
@@ -1829,10 +2038,10 @@
 
             return (
                 <div className="fixed inset-0 z-[300] flex flex-col" style={{ background: 'var(--bg-base)' }}>
-                    <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)] flex-shrink-0" style={{ background: 'var(--bg-primary)' }}>
+                    <div className="chat-head flex items-center justify-between px-4 py-3 flex-shrink-0 text-white">
                         <div>
                             <div className="font-bold">{kindTitle}</div>
-                            <div className="flex gap-1.5 mt-1">{steps.map((s, i) => <span key={s} className="h-1.5 rounded-full" style={{ width: 28, background: i <= stepIdx ? 'var(--accent-green)' : 'var(--border-light)' }} />)}</div>
+                            <div className="flex gap-1.5 mt-1">{steps.map((s, i) => <span key={s} className="h-1.5 rounded-full" style={{ width: 28, background: i <= stepIdx ? 'var(--volt)' : 'rgba(255,255,255,0.3)' }} />)}</div>
                         </div>
                         <button onClick={onClose} className="w-10 h-10 rounded-full glass-solid text-lg" aria-label="Chiudi">✕</button>
                     </div>
@@ -3377,7 +3586,7 @@
             if (!appReady) return <Loading text="Sincronizzazione Garmin..." />;
             
             const navItems = [
-                { id: 'data', icon: '📊', label: 'Home' },
+                { id: 'data', icon: '🏠', label: 'Home' },
                 { id: 'stats', icon: '📅', label: 'Stats' },
                 { id: 'food', icon: '🍽️', label: 'Food' },
                 { id: 'weight', icon: '⚖️', label: 'Peso' },
