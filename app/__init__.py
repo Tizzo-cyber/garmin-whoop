@@ -993,6 +993,7 @@ def create_app():
     MODEL_CHAT = os.environ.get('OPENAI_MODEL_CHAT', 'gpt-4.1')
     MODEL_DEEP = os.environ.get('OPENAI_MODEL_DEEP', 'gpt-4o')
     MODEL_TTS = os.environ.get('OPENAI_MODEL_TTS', 'gpt-4o-mini-tts')
+    MODEL_VISION = os.environ.get('OPENAI_MODEL_VISION') or MODEL_CHAT
     
     def _get_sensei_prompt(user, context, memories):
         name = user.name or "atleta"
@@ -3764,6 +3765,264 @@ Rispondi SOLO con JSON, niente altro:
             'dates': sorted(by_date.keys(), reverse=True)
         })
     
+    # ========== FOOD: FOTO PIATTO (visione) + STATISTICHE ==========
+
+    _photo_calls = {}  # user_id -> [timestamp] (limite di costo: 30 analisi/ora)
+
+    def _num(v, lo, hi, default=0.0):
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return default
+        return max(lo, min(hi, x))
+
+    @app.route('/api/food/photo/analyze', methods=['POST'])
+    @token_required
+    def food_photo_analyze(current_user):
+        """Riconosce il piatto da una foto e stima grammi e valori nutrizionali.
+        La foto NON viene salvata: va al modello e poi viene scartata."""
+        if not openai_client:
+            return jsonify({'error': 'OpenAI non configurato'}), 500
+
+        import time
+        now = time.time()
+        calls = [t for t in _photo_calls.get(current_user.id, []) if now - t < 3600]
+        if len(calls) >= 30:
+            return jsonify({'error': "Troppe analisi in un'ora, riprova piu' tardi"}), 429
+
+        data = request.get_json() or {}
+        image = data.get('image') or ''
+        if not image.startswith('data:image/') or len(image) > 8_000_000:
+            return jsonify({'error': 'Immagine non valida o troppo grande'}), 400
+
+        plate_cm = _num(data.get('plate_cm'), 10, 50, 26)
+        fork_cm = data.get('fork_cm')
+        fork_cm = _num(fork_cm, 10, 30, 0) if fork_cm else 0
+        note = (data.get('note') or '')[:300]
+
+        scale = f"Il piatto ha un diametro esterno di {plate_cm:.0f} cm."
+        if fork_cm:
+            scale += f" Accanto al piatto c'e' una forchetta lunga {fork_cm:.0f} cm: usala come secondo riferimento di scala."
+        scale += " Usa questi riferimenti per stimare le dimensioni reali, lo spessore e quindi il peso di ogni alimento."
+
+        system = """Sei un nutrizionista che stima i pasti da una foto. Rispondi SOLO con un oggetto JSON valido, senza testo fuori dal JSON.
+Formato:
+{"dish": "nome breve del piatto", "confidence": 0.0-1.0,
+ "items": [{"name": "alimento in italiano", "grams": peso in grammi del cotto/servito come appare,
+            "per100": {"kcal": ..., "protein": ..., "carbs": ..., "fat": ...},
+            "confidence": 0.0-1.0, "note": "breve, facoltativa"}],
+ "warnings": ["cose incerte: ingredienti nascosti, salse, olio, ecc."]}
+Regole:
+- Un elemento per alimento distinguibile (es. pasta, sugo, parmigiano, pane, insalata), non un elemento unico per tutto il piatto.
+- I valori per100 sono per 100 g di alimento COSI' COME SERVITO (cotto), secondo tabelle nutrizionali italiane/standard.
+- Stima i grammi dalla scala fornita (diametro del piatto, forchetta) e dall'altezza/volume apparente del cibo.
+- Se non sei sicuro, dillo in warnings e abbassa confidence; non inventare cio' che non si vede.
+- Se nella foto non c'e' cibo, rispondi {"dish": "", "confidence": 0, "items": [], "warnings": ["Nessun cibo riconosciuto"]}."""
+
+        user_text = scale + (f"\nNota dell'utente: {note}" if note else "") + "\nAnalizza il piatto nella foto."
+
+        try:
+            resp = openai_client.chat.completions.create(
+                model=MODEL_VISION,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": [
+                        {"type": "text", "text": user_text},
+                        {"type": "image_url", "image_url": {"url": image, "detail": "high"}}
+                    ]}
+                ],
+                response_format={"type": "json_object"},
+                max_tokens=1500, temperature=0.2)
+            raw = resp.choices[0].message.content or '{}'
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return jsonify({'error': f'Errore analisi: {str(e)}'}), 500
+
+        calls.append(now)
+        _photo_calls[current_user.id] = calls
+
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            import re as _re
+            m = _re.search(r'\{.*\}', raw, _re.S)
+            try:
+                parsed = json.loads(m.group(0)) if m else {}
+            except Exception:
+                parsed = {}
+
+        items = []
+        for it in (parsed.get('items') or [])[:12]:
+            if not isinstance(it, dict):
+                continue
+            name = str(it.get('name') or '').strip()[:80]
+            if not name:
+                continue
+            p100 = it.get('per100') or {}
+            protein = _num(p100.get('protein'), 0, 100)
+            carbs = _num(p100.get('carbs'), 0, 100)
+            fat = _num(p100.get('fat'), 0, 100)
+            kcal = _num(p100.get('kcal'), 0, 900)
+            macro_kcal = 4 * protein + 4 * carbs + 9 * fat
+            # Coerenza: se le calorie dichiarate si discostano troppo dai macro, uso quelle dei macro
+            if macro_kcal > 0 and (kcal == 0 or abs(kcal - macro_kcal) / macro_kcal > 0.35):
+                kcal = macro_kcal
+            items.append({
+                'name': name,
+                'grams': round(_num(it.get('grams'), 1, 1500, 100)),
+                'per100': {'kcal': round(kcal, 1), 'protein': round(protein, 1), 'carbs': round(carbs, 1), 'fat': round(fat, 1)},
+                'confidence': round(_num(it.get('confidence'), 0, 1, 0.5), 2),
+                'note': str(it.get('note') or '')[:160]
+            })
+
+        return jsonify({
+            'dish': str(parsed.get('dish') or '')[:120],
+            'confidence': round(_num(parsed.get('confidence'), 0, 1, 0.5), 2),
+            'items': items,
+            'warnings': [str(w)[:200] for w in (parsed.get('warnings') or [])[:5]],
+            'scale': {'plate_cm': plate_cm, 'fork_cm': fork_cm or None}
+        })
+
+    @app.route('/api/food/batch', methods=['POST'])
+    @token_required
+    def add_food_batch(current_user):
+        """Salva piu' voci di un pasto in una volta (usato dal wizard foto)."""
+        data = request.get_json() or {}
+        items = data.get('items') or []
+        if not items or len(items) > 30:
+            return jsonify({'error': 'Nessuna voce da salvare'}), 400
+        meal_type = data.get('meal_type') if data.get('meal_type') in ('breakfast', 'lunch', 'dinner', 'snack') else 'snack'
+        entry_date = date.today()
+        if data.get('date'):
+            try:
+                entry_date = datetime.strptime(data['date'], '%Y-%m-%d').date()
+            except Exception:
+                pass
+        saved = 0
+        for it in items:
+            name = str(it.get('food_name') or '').strip()[:255]
+            kcal = int(round(_num(it.get('calories'), 0, 5000)))
+            if not name or kcal <= 0:
+                continue
+            db.session.add(FoodEntry(
+                user_id=current_user.id, date=entry_date, meal_type=meal_type, food_name=name,
+                serving_size=_num(it.get('serving_size'), 0, 5000, 100), serving_unit='g',
+                calories=kcal, protein=round(_num(it.get('protein'), 0, 500), 1),
+                carbs=round(_num(it.get('carbs'), 0, 800), 1), fat=round(_num(it.get('fat'), 0, 500), 1),
+                source='photo_ai'))
+            saved += 1
+        db.session.commit()
+        return jsonify({'success': True, 'saved': saved})
+
+    @app.route('/api/food/stats', methods=['GET'])
+    @token_required
+    def food_stats(current_user):
+        """Calorie e macro per giorno / settimana / mese / anno, con barre per il grafico."""
+        import calendar
+        period = request.args.get('period', 'week')
+        try:
+            ref = datetime.strptime(request.args.get('date', ''), '%Y-%m-%d').date()
+        except Exception:
+            ref = date.today()
+
+        if period == 'day':
+            start = end = ref
+        elif period == 'week':
+            start = ref - timedelta(days=ref.weekday()); end = start + timedelta(days=6)
+        elif period == 'month':
+            start = ref.replace(day=1); end = ref.replace(day=calendar.monthrange(ref.year, ref.month)[1])
+        elif period == 'year':
+            start = date(ref.year, 1, 1); end = date(ref.year, 12, 31)
+        else:
+            return jsonify({'error': 'period non valido'}), 400
+
+        entries = FoodEntry.query.filter(
+            FoodEntry.user_id == current_user.id, FoodEntry.date >= start, FoodEntry.date <= end).all()
+        metrics = DailyMetric.query.filter(
+            DailyMetric.user_id == current_user.id, DailyMetric.date >= start, DailyMetric.date <= end).all()
+        burned_by_date = {m.date: m.total_calories for m in metrics if m.total_calories}
+
+        def zero():
+            return {'kcal': 0, 'protein': 0.0, 'carbs': 0.0, 'fat': 0.0, 'dates': set()}
+
+        def add(b, e):
+            b['kcal'] += e.calories or 0; b['protein'] += e.protein or 0
+            b['carbs'] += e.carbs or 0; b['fat'] += e.fat or 0; b['dates'].add(e.date)
+
+        month_names = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic']
+        day_names = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom']
+        meal_order = [('breakfast', 'Colazione'), ('lunch', 'Pranzo'), ('dinner', 'Cena'), ('snack', 'Snack')]
+
+        buckets = []
+        if period == 'day':
+            for key, label in meal_order:
+                b = zero()
+                for e in entries:
+                    if e.meal_type == key:
+                        add(b, e)
+                buckets.append((label, b, None))
+        elif period in ('week', 'month'):
+            d = start
+            while d <= end:
+                b = zero()
+                for e in entries:
+                    if e.date == d:
+                        add(b, e)
+                label = day_names[d.weekday()] if period == 'week' else str(d.day)
+                buckets.append((label, b, burned_by_date.get(d)))
+                d += timedelta(days=1)
+        else:  # year
+            for mth in range(1, 13):
+                b = zero()
+                bur = []
+                for e in entries:
+                    if e.date.month == mth:
+                        add(b, e)
+                for dd, v in burned_by_date.items():
+                    if dd.month == mth:
+                        bur.append(v)
+                buckets.append((month_names[mth - 1], b, round(sum(bur) / len(bur)) if bur else None))
+
+        out_buckets = []
+        for label, b, burned in buckets:
+            days = len(b['dates'])
+            # in anno il grafico mostra la media per giorno tracciato, negli altri il totale
+            value = round(b['kcal'] / days) if (period == 'year' and days) else b['kcal']
+            out_buckets.append({
+                'label': label, 'kcal': b['kcal'], 'value': value, 'days': days,
+                'protein': round(b['protein'], 1), 'carbs': round(b['carbs'], 1), 'fat': round(b['fat'], 1),
+                'burned': burned})
+
+        total = zero()
+        for e in entries:
+            add(total, e)
+        tracked = len(total['dates'])
+        avg = (lambda v: round(v / tracked, 1)) if tracked else (lambda v: 0)
+        p_k, c_k, f_k = total['protein'] * 4, total['carbs'] * 4, total['fat'] * 9
+        macro_sum = p_k + c_k + f_k
+        split = {'protein': round(p_k / macro_sum * 100), 'carbs': round(c_k / macro_sum * 100),
+                 'fat': round(f_k / macro_sum * 100)} if macro_sum else {'protein': 0, 'carbs': 0, 'fat': 0}
+
+        burned_vals = [v for d, v in burned_by_date.items() if d in total['dates']] if tracked else []
+        burned_avg = round(sum(burned_vals) / len(burned_vals)) if burned_vals else None
+        avg_kcal = round(total['kcal'] / tracked) if tracked else 0
+
+        return jsonify({
+            'period': period, 'start': start.isoformat(), 'end': end.isoformat(),
+            'buckets': out_buckets,
+            'chart_unit': 'kcal/giorno (media)' if period == 'year' else 'kcal',
+            'totals': {'kcal': total['kcal'], 'protein': round(total['protein'], 1),
+                       'carbs': round(total['carbs'], 1), 'fat': round(total['fat'], 1)},
+            'averages': {'kcal': avg_kcal, 'protein': avg(total['protein']), 'carbs': avg(total['carbs']), 'fat': avg(total['fat'])},
+            'tracked_days': tracked,
+            'macro_split': split,
+            'burned_avg': burned_avg,
+            'balance_avg': (burned_avg - avg_kcal) if (burned_avg and tracked) else None,
+            'goals': {'calories': current_user.calorie_goal or 2000, 'protein': current_user.protein_goal or 120,
+                      'carbs': current_user.carbs_goal or 250, 'fat': current_user.fat_goal or 70}
+        })
+
     # ========== LOU - SCULPTING COACH ==========
     
     @app.route('/api/gym/exercises', methods=['GET'])

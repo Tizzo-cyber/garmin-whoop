@@ -217,6 +217,9 @@
         html[data-theme="light"] .chat-user { background: rgba(37,99,235,0.09); border-color: rgba(37,99,235,0.25); }
         html[data-theme="light"] .bg-black\/70 { background: rgba(15,23,42,0.45); }
 
+        :root { --accent: var(--accent-green); }
+        .glass-card { background: var(--bg-card-solid); border: 1px solid var(--border); }
+        html[data-theme="light"] .glass-card { box-shadow: 0 1px 2px rgba(15,23,42,0.05), 0 8px 24px rgba(15,23,42,0.05); }
         /* ---------- Comuni (chiaro e scuro) ---------- */
         body { font-variant-numeric: tabular-nums; }
         svg { overflow: visible; }                         /* niente bagliore tagliato a quadrato sugli anelli */
@@ -1562,6 +1565,457 @@
         
         // ==================== FOOD VIEW ====================
         
+        // ==================== FOOD · WIZARD FOTO PIATTO ====================
+
+        const OIL_LEVELS = [
+            { id: 'low', label: 'Poco unto', g: -4, hint: 'Pochissimo olio' },
+            { id: 'normal', label: 'Normale', g: 0, hint: 'Come da ricetta' },
+            { id: 'oily', label: 'Unto', g: 7, hint: '+1 cucchiaino di olio' },
+            { id: 'very', label: 'Molto unto', g: 15, hint: '+1 cucchiaio e mezzo' }
+        ];
+        const PORTION_LEVELS = [
+            { id: 'small', label: 'Scarsa', f: 0.8 },
+            { id: 'ok', label: 'Giusta', f: 1 },
+            { id: 'big', label: 'Abbondante', f: 1.2 }
+        ];
+        const EXTRA_FOODS = [
+            { name: 'Olio extravergine', grams: 10, per100: { kcal: 884, protein: 0, carbs: 0, fat: 100 } },
+            { name: 'Burro', grams: 10, per100: { kcal: 717, protein: 0.9, carbs: 0.1, fat: 81 } },
+            { name: 'Parmigiano', grams: 10, per100: { kcal: 392, protein: 33, carbs: 0, fat: 28 } },
+            { name: 'Pane', grams: 30, per100: { kcal: 270, protein: 8.5, carbs: 56, fat: 0.5 } },
+            { name: 'Maionese', grams: 15, per100: { kcal: 680, protein: 1, carbs: 2, fat: 75 } }
+        ];
+        const PLATE_PRESETS = [
+            { cm: 20, label: 'Dessert' }, { cm: 24, label: 'Fondo' }, { cm: 26, label: 'Piano' },
+            { cm: 28, label: 'Grande' }, { cm: 31, label: 'Ristorante' }
+        ];
+        const MEALS = [['breakfast', '🌅 Colazione'], ['lunch', '☀️ Pranzo'], ['dinner', '🌙 Cena'], ['snack', '🍎 Snack']];
+
+        const fileToDataUrl = (file, maxSide = 1280, quality = 0.82) => new Promise((resolve, reject) => {
+            const img = new Image();
+            const url = URL.createObjectURL(file);
+            img.onload = () => {
+                const sc = Math.min(1, maxSide / Math.max(img.width, img.height));
+                const c = document.createElement('canvas');
+                c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                URL.revokeObjectURL(url);
+                resolve(c.toDataURL('image/jpeg', quality));
+            };
+            img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Immagine non leggibile')); };
+            img.src = url;
+        });
+
+        const guessMeal = () => { const h = new Date().getHours(); return h < 10 ? 'breakfast' : h < 15 ? 'lunch' : h < 18 ? 'snack' : 'dinner'; };
+
+        const itemMacros = (it) => ({
+            kcal: it.grams * it.per100.kcal / 100, protein: it.grams * it.per100.protein / 100,
+            carbs: it.grams * it.per100.carbs / 100, fat: it.grams * it.per100.fat / 100
+        });
+
+        const FoodPhotoWizard = ({ token, date, defaultMeal, onClose, onSaved }) => {
+            const [step, setStep] = useState('setup');            // setup | photo | analyzing | review | saving
+            const [plateCm, setPlateCm] = useState(() => parseInt(localStorage.getItem('plateCm')) || 26);
+            const [withFork, setWithFork] = useState(() => localStorage.getItem('withFork') !== '0');
+            const [forkCm, setForkCm] = useState(() => parseInt(localStorage.getItem('forkCm')) || 19);
+            const [image, setImage] = useState(null);
+            const [note, setNote] = useState('');
+            const [error, setError] = useState('');
+            const [items, setItems] = useState([]);
+            const [dish, setDish] = useState('');
+            const [warnings, setWarnings] = useState([]);
+            const [confidence, setConfidence] = useState(0.5);
+            const [oil, setOil] = useState('normal');
+            const [portion, setPortion] = useState('ok');
+            const [meal, setMeal] = useState(defaultMeal || guessMeal());
+            const fileRef = useRef(null);
+
+            const saveScale = () => {
+                localStorage.setItem('plateCm', String(plateCm));
+                localStorage.setItem('withFork', withFork ? '1' : '0');
+                localStorage.setItem('forkCm', String(forkCm));
+            };
+
+            const onFile = async (e) => {
+                const f = e.target.files && e.target.files[0];
+                if (!f) return;
+                setError('');
+                try { setImage(await fileToDataUrl(f)); } catch { setError('Non riesco a leggere la foto, riprova.'); }
+                e.target.value = '';
+            };
+
+            const analyze = async () => {
+                setStep('analyzing'); setError('');
+                try {
+                    const res = await fetch(`${API}/api/food/photo/analyze`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                        body: JSON.stringify({ image, plate_cm: plateCm, fork_cm: withFork ? forkCm : null, note })
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Errore');
+                    if (!data.items || data.items.length === 0) {
+                        setError((data.warnings && data.warnings[0]) || 'Non ho riconosciuto nessun cibo. Prova con una foto più chiara.');
+                        setStep('photo'); return;
+                    }
+                    setItems(data.items); setDish(data.dish || ''); setWarnings(data.warnings || []); setConfidence(data.confidence || 0.5);
+                    setOil('normal'); setPortion('ok');
+                    setStep('review');
+                } catch (e) { setError(e.message || 'Errore di connessione'); setStep('photo'); }
+            };
+
+            const setGrams = (i, g) => setItems(prev => prev.map((it, k) => k === i ? { ...it, grams: Math.max(0, Math.min(1500, Math.round(g) || 0)) } : it));
+            const setName = (i, name) => setItems(prev => prev.map((it, k) => k === i ? { ...it, name } : it));
+            const removeItem = (i) => setItems(prev => prev.filter((_, k) => k !== i));
+            const addExtra = (ex) => setItems(prev => [...prev, { name: ex.name, grams: ex.grams, per100: ex.per100, confidence: 1, note: 'aggiunto da te' }]);
+            const changePortion = (id) => {
+                const oldF = PORTION_LEVELS.find(p => p.id === portion).f, newF = PORTION_LEVELS.find(p => p.id === id).f;
+                setItems(prev => prev.map(it => ({ ...it, grams: Math.round(it.grams * newF / oldF) })));
+                setPortion(id);
+            };
+
+            const oilG = OIL_LEVELS.find(o => o.id === oil).g;
+            const totals = items.reduce((t, it) => { const m = itemMacros(it); return { kcal: t.kcal + m.kcal, protein: t.protein + m.protein, carbs: t.carbs + m.carbs, fat: t.fat + m.fat }; }, { kcal: 0, protein: 0, carbs: 0, fat: 0 });
+            const adjKcal = Math.max(-totals.kcal * 0.4, oilG * 8.84), adjFat = Math.max(-totals.fat * 0.5, oilG);
+            const final = { kcal: Math.max(0, totals.kcal + adjKcal), protein: totals.protein, carbs: totals.carbs, fat: Math.max(0, totals.fat + adjFat) };
+            const lowConf = confidence < 0.55;
+
+            const save = async () => {
+                setStep('saving'); setError('');
+                const payload = items.filter(it => it.grams > 0).map((it, idx) => {
+                    const m = itemMacros(it);
+                    let kcal = m.kcal, fat = m.fat;
+                    if (idx === 0) { kcal = Math.max(1, kcal + adjKcal); fat = Math.max(0, fat + adjFat); }   // la correzione "unto" va sul piatto principale
+                    return { food_name: it.name, serving_size: it.grams, calories: Math.round(kcal), protein: Math.round(m.protein * 10) / 10, carbs: Math.round(m.carbs * 10) / 10, fat: Math.round(fat * 10) / 10 };
+                });
+                try {
+                    const res = await fetch(`${API}/api/food/batch`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                        body: JSON.stringify({ date, meal_type: meal, items: payload })
+                    });
+                    if (!res.ok) throw new Error((await res.json()).error || 'Errore');
+                    onSaved();
+                } catch (e) { setError(e.message || 'Errore di salvataggio'); setStep('review'); }
+            };
+
+            const steps = ['setup', 'photo', 'review'];
+            const stepIdx = Math.max(0, steps.indexOf(step === 'analyzing' ? 'photo' : step === 'saving' ? 'review' : step));
+
+            return (
+                <div className="fixed inset-0 z-[300] flex flex-col" style={{ background: 'var(--bg-base)' }}>
+                    <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)] flex-shrink-0" style={{ background: 'var(--bg-primary)' }}>
+                        <div>
+                            <div className="font-bold">📷 Foto del piatto</div>
+                            <div className="flex gap-1.5 mt-1">{steps.map((s, i) => <span key={s} className="h-1.5 rounded-full" style={{ width: 28, background: i <= stepIdx ? 'var(--accent-green)' : 'var(--border-light)' }} />)}</div>
+                        </div>
+                        <button onClick={onClose} className="w-10 h-10 rounded-full glass-solid text-lg" aria-label="Chiudi">✕</button>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-4" style={{ paddingBottom: 'calc(24px + var(--safe-bottom))' }}>
+                        <div className="max-w-xl mx-auto">
+                            {error && <div className="sync-banner mb-3"><span>⚠️ {error}</span></div>}
+
+                            {step === 'setup' && (
+                                <div className="space-y-4">
+                                    <div>
+                                        <h2 className="text-xl font-bold mb-1">1. Misura il piatto</h2>
+                                        <p className="text-sm text-[var(--text-muted)]">Il diametro serve a stimare le dimensioni vere del cibo. Si salva per le prossime volte.</p>
+                                    </div>
+                                    <svg viewBox="0 0 320 150" className="w-full" style={{ maxHeight: 170 }} aria-hidden="true">
+                                        <rect x="0" y="0" width="320" height="150" rx="16" fill="var(--bg-elevated)" />
+                                        <circle cx="120" cy="75" r="58" fill="var(--bg-card-solid)" stroke="var(--border-light)" strokeWidth="3" />
+                                        <circle cx="120" cy="75" r="40" fill="none" stroke="var(--border)" strokeWidth="2" strokeDasharray="4 4" />
+                                        <line x1="62" y1="75" x2="178" y2="75" stroke="var(--accent-green)" strokeWidth="2.5" />
+                                        <path d="M62 69 L62 81 M178 69 L178 81" stroke="var(--accent-green)" strokeWidth="2.5" />
+                                        <text x="120" y="68" textAnchor="middle" fontSize="13" fontWeight="700" fill="var(--accent-green)">{plateCm} cm</text>
+                                        <g transform="translate(222 8)">
+                                            <rect x="14" y="0" width="7" height="34" rx="3" fill="var(--text-muted)" /><rect x="22" y="0" width="7" height="34" rx="3" fill="var(--text-muted)" />
+                                            <rect x="30" y="0" width="7" height="34" rx="3" fill="var(--text-muted)" /><rect x="14" y="28" width="23" height="14" rx="6" fill="var(--text-muted)" />
+                                            <rect x="21" y="40" width="9" height="76" rx="4" fill="var(--text-muted)" />
+                                        </g>
+                                        <text x="247" y="143" textAnchor="middle" fontSize="12" fill="var(--text-muted)">forchetta</text>
+                                    </svg>
+                                    <div>
+                                        <div className="text-sm font-semibold mb-2">Diametro del piatto</div>
+                                        <div className="flex flex-wrap gap-2 mb-2">
+                                            {PLATE_PRESETS.map(p => (
+                                                <button key={p.cm} onClick={() => setPlateCm(p.cm)} className={`px-3 py-2 rounded-xl text-sm border ${plateCm === p.cm ? 'border-[var(--accent-green)] bg-[var(--accent-green-dim)] text-[var(--accent-green)] font-bold' : 'border-[var(--border)]'}`}>{p.cm} cm <span className="text-xs opacity-70">{p.label}</span></button>
+                                            ))}
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <input type="number" min="10" max="50" value={plateCm} onChange={e => setPlateCm(Math.max(10, Math.min(50, parseInt(e.target.value) || 26)))} className="input-modern w-24 px-3 py-2" />
+                                            <span className="text-sm text-[var(--text-muted)]">cm (bordo esterno, misura col metro)</span>
+                                        </div>
+                                    </div>
+                                    <div className="glass p-4">
+                                        <label className="flex items-center justify-between gap-3">
+                                            <span><span className="font-semibold text-sm">Forchetta accanto al piatto</span><br /><span className="text-xs text-[var(--text-muted)]">Secondo riferimento: la stima diventa più precisa</span></span>
+                                            <input type="checkbox" checked={withFork} onChange={e => setWithFork(e.target.checked)} className="w-6 h-6" />
+                                        </label>
+                                        {withFork && (
+                                            <div className="flex items-center gap-2 mt-3">
+                                                <input type="number" min="10" max="30" value={forkCm} onChange={e => setForkCm(Math.max(10, Math.min(30, parseInt(e.target.value) || 19)))} className="input-modern w-24 px-3 py-2" />
+                                                <span className="text-sm text-[var(--text-muted)]">cm di lunghezza (da tavola ≈ 19-20)</span>
+                                            </div>
+                                        )}
+                                    </div>
+                                    <button onClick={() => { saveScale(); setStep('photo'); }} className="w-full btn-primary py-4 rounded-2xl text-lg">Avanti</button>
+                                </div>
+                            )}
+
+                            {(step === 'photo' || step === 'analyzing') && (
+                                <div className="space-y-4">
+                                    <div>
+                                        <h2 className="text-xl font-bold mb-1">2. Scatta la foto</h2>
+                                        <p className="text-sm text-[var(--text-muted)]">Dall'alto, piatto intero nell'inquadratura{withFork ? ', forchetta accanto (non sopra il cibo)' : ''}, buona luce senza ombre forti.</p>
+                                    </div>
+                                    <input ref={fileRef} type="file" accept="image/*" capture="environment" onChange={onFile} className="hidden" />
+                                    {image ? (
+                                        <div className="relative rounded-2xl overflow-hidden border border-[var(--border)]">
+                                            <img src={image} alt="Il tuo piatto" className="w-full" style={{ maxHeight: '48vh', objectFit: 'cover' }} />
+                                            {step === 'analyzing' && (
+                                                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3" style={{ background: 'rgba(15,23,42,0.55)' }}>
+                                                    <div className="w-12 h-12 rounded-full border-4 border-white/30 border-t-white animate-spin"></div>
+                                                    <div className="text-white font-semibold">Riconosco il piatto...</div>
+                                                </div>
+                                            )}
+                                        </div>
+                                    ) : (
+                                        <button onClick={() => fileRef.current && fileRef.current.click()} className="w-full rounded-2xl border-2 border-dashed border-[var(--border-light)] py-14 text-center">
+                                            <div className="text-5xl mb-2">📷</div>
+                                            <div className="font-semibold">Scatta o scegli una foto</div>
+                                        </button>
+                                    )}
+                                    {image && step === 'photo' && (
+                                        <>
+                                            <input type="text" value={note} onChange={e => setNote(e.target.value)} maxLength={200} placeholder="Note facoltative (es. senza pane, poco olio)" className="input-modern w-full px-4 py-3 text-sm" />
+                                            <div className="flex gap-2">
+                                                <button onClick={() => fileRef.current && fileRef.current.click()} className="btn-ghost px-4 py-3 rounded-2xl">Cambia foto</button>
+                                                <button onClick={analyze} className="flex-1 btn-primary py-3 rounded-2xl text-lg">Analizza il piatto</button>
+                                            </div>
+                                        </>
+                                    )}
+                                    {step === 'photo' && <button onClick={() => setStep('setup')} className="text-sm text-[var(--text-muted)] underline">← Cambia misure piatto ({plateCm} cm{withFork ? ` · forchetta ${forkCm} cm` : ''})</button>}
+                                </div>
+                            )}
+
+                            {(step === 'review' || step === 'saving') && (
+                                <div className="space-y-4">
+                                    <div>
+                                        <h2 className="text-xl font-bold mb-1">3. Controlla e ritocca</h2>
+                                        <p className="text-sm text-[var(--text-muted)]">{dish ? `Riconosciuto: ${dish}. ` : ''}È una stima: correggi grammi e voci dove serve.</p>
+                                    </div>
+                                    {(lowConf || warnings.length > 0) && (
+                                        <div className="sync-banner" style={{ display: 'block' }}>
+                                            {lowConf && <div>⚠️ Foto poco chiara: stima poco affidabile, controlla bene le quantità.</div>}
+                                            {warnings.map((w, i) => <div key={i} className="text-sm">• {w}</div>)}
+                                        </div>
+                                    )}
+
+                                    <div className="glass overflow-hidden">
+                                        <div className="divide-y divide-[var(--border)]">
+                                            {items.map((it, i) => {
+                                                const m = itemMacros(it);
+                                                return (
+                                                    <div key={i} className="p-3">
+                                                        <div className="flex items-center gap-2">
+                                                            <input type="text" value={it.name} onChange={e => setName(i, e.target.value)} className="flex-1 min-w-0 bg-transparent font-semibold outline-none border-b border-transparent focus:border-[var(--accent-green)]" />
+                                                            <button onClick={() => removeItem(i)} className="w-8 h-8 rounded-lg text-[var(--accent-red)]" aria-label="Rimuovi">✕</button>
+                                                        </div>
+                                                        <div className="flex items-center gap-2 mt-2">
+                                                            <button onClick={() => setGrams(i, it.grams - 10)} className="w-10 h-10 rounded-xl glass-solid text-xl font-bold">−</button>
+                                                            <input type="number" value={it.grams} onChange={e => setGrams(i, parseFloat(e.target.value))} className="input-modern w-20 px-2 py-2 text-center font-bold" />
+                                                            <span className="text-sm text-[var(--text-muted)]">g</span>
+                                                            <button onClick={() => setGrams(i, it.grams + 10)} className="w-10 h-10 rounded-xl glass-solid text-xl font-bold">+</button>
+                                                            <div className="flex-1 text-right"><span className="font-bold">{Math.round(m.kcal)}</span> <span className="text-xs text-[var(--text-muted)]">kcal</span></div>
+                                                        </div>
+                                                        <div className="text-xs text-[var(--text-muted)] mt-1">P {m.protein.toFixed(1)} · C {m.carbs.toFixed(1)} · G {m.fat.toFixed(1)}{it.note ? ` · ${it.note}` : ''}</div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                        <div className="p-3 border-t border-[var(--border)]">
+                                            <div className="text-xs text-[var(--text-muted)] mb-2">Aggiungi qualcosa che non si vede</div>
+                                            <div className="flex flex-wrap gap-2">
+                                                {EXTRA_FOODS.map(ex => <button key={ex.name} onClick={() => addExtra(ex)} className="chip-link" style={{ padding: '6px 12px', fontSize: 13 }}>+ {ex.name} {ex.grams} g</button>)}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div className="glass p-4 space-y-4">
+                                        <div>
+                                            <div className="text-sm font-semibold mb-2">Quanto è unto?</div>
+                                            <div className="grid grid-cols-4 gap-2">
+                                                {OIL_LEVELS.map(o => (
+                                                    <button key={o.id} onClick={() => setOil(o.id)} className={`py-2 px-1 rounded-xl text-xs font-semibold border ${oil === o.id ? 'border-[var(--accent-green)] bg-[var(--accent-green-dim)] text-[var(--accent-green)]' : 'border-[var(--border)] text-[var(--text-secondary)]'}`}>{o.label}</button>
+                                                ))}
+                                            </div>
+                                            <div className="text-xs text-[var(--text-muted)] mt-1">{OIL_LEVELS.find(o => o.id === oil).hint}{oilG !== 0 ? ` (${oilG > 0 ? '+' : ''}${Math.round(oilG * 8.84)} kcal)` : ''}</div>
+                                        </div>
+                                        <div>
+                                            <div className="text-sm font-semibold mb-2">Porzione</div>
+                                            <div className="grid grid-cols-3 gap-2">
+                                                {PORTION_LEVELS.map(p => (
+                                                    <button key={p.id} onClick={() => changePortion(p.id)} className={`py-2 rounded-xl text-sm font-semibold border ${portion === p.id ? 'border-[var(--accent-green)] bg-[var(--accent-green-dim)] text-[var(--accent-green)]' : 'border-[var(--border)] text-[var(--text-secondary)]'}`}>{p.label}{p.f !== 1 ? ` ${p.f > 1 ? '+' : '−'}${Math.round(Math.abs(p.f - 1) * 100)}%` : ''}</button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <div className="text-sm font-semibold mb-2">Pasto</div>
+                                            <div className="grid grid-cols-2 gap-2">
+                                                {MEALS.map(([id, lb]) => (
+                                                    <button key={id} onClick={() => setMeal(id)} className={`py-2 rounded-xl text-sm font-semibold border ${meal === id ? 'border-[var(--accent-green)] bg-[var(--accent-green-dim)] text-[var(--accent-green)]' : 'border-[var(--border)] text-[var(--text-secondary)]'}`}>{lb}</button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div className="glass-elevated p-4">
+                                        <div className="flex items-end justify-between">
+                                            <div><div className="today-label">Totale piatto</div><div className="today-value" style={{ '--tile-color': 'var(--accent-green)' }}>{Math.round(final.kcal)}<span className="today-unit">kcal</span></div></div>
+                                            <div className="text-right text-sm"><div><b>{final.protein.toFixed(0)} g</b> proteine</div><div><b>{final.carbs.toFixed(0)} g</b> carboidrati</div><div><b>{final.fat.toFixed(0)} g</b> grassi</div></div>
+                                        </div>
+                                        <div className="text-xs text-[var(--text-muted)] mt-2">Stima da foto: l'errore tipico è del 20-30%. Meglio correggere se conosci i grammi.</div>
+                                    </div>
+                                    <button onClick={save} disabled={step === 'saving' || items.length === 0} className="w-full btn-primary py-4 rounded-2xl text-lg disabled:opacity-50">{step === 'saving' ? 'Salvo...' : 'Salva nel diario'}</button>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // ==================== FOOD · RIEPILOGO (giorno / settimana / mese / anno) ====================
+
+        const FoodStats = ({ token, refreshKey }) => {
+            const [period, setPeriod] = useState('week');
+            const [ref, setRef] = useState(new Date().toISOString().split('T')[0]);
+            const [stats, setStats] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const canvasRef = useRef(null);
+            const chartRef = useRef(null);
+
+            useEffect(() => {
+                let cancel = false;
+                setLoading(true);
+                fetch(`${API}/api/food/stats?period=${period}&date=${ref}`, { headers: { 'Authorization': `Bearer ${token}` } })
+                    .then(r => r.ok ? r.json() : null).then(d => { if (!cancel) { setStats(d); setLoading(false); } }).catch(() => setLoading(false));
+                return () => { cancel = true; };
+            }, [period, ref, token, refreshKey]);
+
+            useEffect(() => {
+                if (!stats || !canvasRef.current || typeof Chart === 'undefined') return;
+                if (chartRef.current) chartRef.current.destroy();
+                const css = getComputedStyle(document.documentElement);
+                const green = css.getPropertyValue('--accent-green').trim() || '#00935F';
+                const muted = css.getPropertyValue('--text-muted').trim() || '#64748B';
+                const grid = css.getPropertyValue('--border').trim() || 'rgba(0,0,0,0.1)';
+                const orange = css.getPropertyValue('--accent-orange').trim() || '#D9690A';
+                const goal = stats.goals.calories;
+                const showGoal = period === 'week' || period === 'month' || period === 'year';
+                const datasets = [{ type: 'bar', label: stats.chart_unit, data: stats.buckets.map(b => b.value), backgroundColor: stats.buckets.map(b => (showGoal && b.value > goal * 1.1) ? orange : green), borderRadius: 6, maxBarThickness: 36 }];
+                if (showGoal) datasets.push({ type: 'line', label: 'Obiettivo', data: stats.buckets.map(() => goal), borderColor: muted, borderDash: [6, 5], borderWidth: 2, pointRadius: 0 });
+                chartRef.current = new Chart(canvasRef.current, {
+                    data: { labels: stats.buckets.map(b => b.label), datasets },
+                    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
+                        scales: { x: { ticks: { color: muted, maxRotation: 0, autoSkip: true }, grid: { display: false } }, y: { beginAtZero: true, ticks: { color: muted }, grid: { color: grid } } } }
+                });
+                return () => { if (chartRef.current) { chartRef.current.destroy(); chartRef.current = null; } };
+            }, [stats]);
+
+            const shift = (dir) => {
+                const d = new Date(ref + 'T12:00:00');
+                if (period === 'day') d.setDate(d.getDate() + dir);
+                else if (period === 'week') d.setDate(d.getDate() + 7 * dir);
+                else if (period === 'month') d.setMonth(d.getMonth() + dir);
+                else d.setFullYear(d.getFullYear() + dir);
+                setRef(d.toISOString().split('T')[0]);
+            };
+            const todayStr = new Date().toISOString().split('T')[0];
+            const atEnd = stats && stats.end >= todayStr;
+            const fmt = (s, o) => new Date(s + 'T12:00:00').toLocaleDateString('it', o);
+            const rangeLabel = !stats ? '' : period === 'day' ? fmt(stats.start, { weekday: 'long', day: 'numeric', month: 'long' })
+                : period === 'week' ? `${fmt(stats.start, { day: 'numeric', month: 'short' })} – ${fmt(stats.end, { day: 'numeric', month: 'short' })}`
+                : period === 'month' ? fmt(stats.start, { month: 'long', year: 'numeric' }) : fmt(stats.start, { year: 'numeric' });
+
+            const periods = [['day', 'Giorno'], ['week', 'Settimana'], ['month', 'Mese'], ['year', 'Anno']];
+            const macro = (key, label, color) => {
+                if (!stats) return null;
+                const goalG = stats.goals[key], avgG = stats.averages[key], totG = stats.totals[key];
+                const pct = Math.min(100, Math.round(avgG / goalG * 100));
+                return (
+                    <div key={key}>
+                        <div className="flex justify-between text-sm mb-1"><span className="font-semibold">{label}</span><span><b>{Math.round(totG)} g</b> <span className="text-[var(--text-muted)]">· media {Math.round(avgG)} g/giorno</span></span></div>
+                        <div className="progress-track"><div className="progress-fill" style={{ width: `${pct}%`, background: color }} /></div>
+                        <div className="text-xs text-[var(--text-muted)] mt-1">{pct}% dell'obiettivo giornaliero ({goalG} g)</div>
+                    </div>
+                );
+            };
+
+            return (
+                <div className="space-y-4">
+                    <div className="grid grid-cols-4 gap-2">
+                        {periods.map(([id, lb]) => (
+                            <button key={id} onClick={() => setPeriod(id)} className={`py-2 rounded-xl text-sm font-semibold border ${period === id ? 'border-[var(--accent-green)] bg-[var(--accent-green-dim)] text-[var(--accent-green)]' : 'border-[var(--border)] text-[var(--text-secondary)]'}`}>{lb}</button>
+                        ))}
+                    </div>
+                    <div className="flex items-center justify-between glass p-3">
+                        <button onClick={() => shift(-1)} className="w-10 h-10 rounded-lg" aria-label="Precedente">◀</button>
+                        <div className="font-bold capitalize text-center">{rangeLabel}</div>
+                        <button onClick={() => shift(1)} disabled={atEnd} className={`w-10 h-10 rounded-lg ${atEnd ? 'opacity-30' : ''}`} aria-label="Successivo">▶</button>
+                    </div>
+                    {loading && !stats ? <Loading text="Calcolo..." /> : !stats ? <div className="glass p-6 text-center text-[var(--text-muted)]">Dati non disponibili</div> : (
+                        <>
+                            <div className="today-grid">
+                                <div className="today-tile" style={{ '--tile-color': 'var(--accent-green)' }}>
+                                    <div className="today-label">Totale</div>
+                                    <div className="today-value">{stats.totals.kcal.toLocaleString('it')}</div>
+                                    <div className="today-sub">kcal</div>
+                                </div>
+                                <div className="today-tile" style={{ '--tile-color': 'var(--accent-blue)' }}>
+                                    <div className="today-label">Media</div>
+                                    <div className="today-value">{stats.averages.kcal.toLocaleString('it')}</div>
+                                    <div className="today-sub">kcal/giorno</div>
+                                </div>
+                                <div className="today-tile" style={{ '--tile-color': 'var(--accent-orange)' }}>
+                                    <div className="today-label">Giorni</div>
+                                    <div className="today-value">{stats.tracked_days}</div>
+                                    <div className="today-sub">tracciati</div>
+                                </div>
+                            </div>
+                            <div className="glass p-4">
+                                <div className="text-sm font-semibold mb-2">{period === 'day' ? 'Calorie per pasto' : period === 'year' ? 'Media calorie per giorno, mese per mese' : 'Calorie per giorno'}</div>
+                                {stats.totals.kcal === 0 ? <div className="py-10 text-center text-[var(--text-muted)]">Nessun pasto registrato in questo periodo</div> : <div style={{ height: 220 }}><canvas ref={canvasRef}></canvas></div>}
+                                {period !== 'day' && <div className="text-xs text-[var(--text-muted)] mt-2">Linea tratteggiata = obiettivo ({stats.goals.calories} kcal). Arancione = oltre il 10%.</div>}
+                            </div>
+                            <div className="glass p-4 space-y-4">
+                                <div className="text-sm font-semibold">Macro</div>
+                                {stats.totals.kcal > 0 && (
+                                    <div>
+                                        <div className="flex h-4 rounded-full overflow-hidden">
+                                            <div style={{ width: `${stats.macro_split.protein}%`, background: 'var(--accent-blue)' }} />
+                                            <div style={{ width: `${stats.macro_split.carbs}%`, background: 'var(--accent-orange)' }} />
+                                            <div style={{ width: `${stats.macro_split.fat}%`, background: 'var(--accent-red)' }} />
+                                        </div>
+                                        <div className="flex justify-between text-xs text-[var(--text-muted)] mt-1"><span>Proteine {stats.macro_split.protein}%</span><span>Carboidrati {stats.macro_split.carbs}%</span><span>Grassi {stats.macro_split.fat}%</span></div>
+                                    </div>
+                                )}
+                                {macro('protein', 'Proteine', 'var(--accent-blue)')}
+                                {macro('carbs', 'Carboidrati', 'var(--accent-orange)')}
+                                {macro('fat', 'Grassi', 'var(--accent-red)')}
+                            </div>
+                            {stats.burned_avg && (
+                                <div className="glass p-4 flex justify-between items-center">
+                                    <div><div className="text-xs text-[var(--text-muted)]">Bruciate (Garmin, media)</div><div className="text-xl font-bold" style={{ color: 'var(--accent-orange)' }}>{stats.burned_avg} kcal</div></div>
+                                    {stats.balance_avg != null && <div className="text-right"><div className="text-xs text-[var(--text-muted)]">Bilancio medio</div><div className="text-xl font-bold" style={{ color: stats.balance_avg > 0 ? 'var(--accent-green)' : 'var(--accent-red)' }}>{stats.balance_avg > 0 ? '+' : ''}{stats.balance_avg} kcal</div></div>}
+                                </div>
+                            )}
+                        </>
+                    )}
+                </div>
+            );
+        };
+
         const FoodView = ({ onAskCoach, onDeepAnalysis }) => {
             const { token, lastSync, refresh, isRefreshing } = useApp();
             const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
@@ -1580,6 +2034,8 @@
             const [showAddModal, setShowAddModal] = useState(false);
             const [showGoalsModal, setShowGoalsModal] = useState(false);
             const [editGoals, setEditGoals] = useState({});
+            const [showPhoto, setShowPhoto] = useState(false);
+            const [statsKey, setStatsKey] = useState(0);
             const containerRef = useRef(null);
             const searchTimeout = useRef(null);
             
@@ -1709,8 +2165,8 @@
                             
                             {/* Tabs */}
                             <div className="flex gap-2 mb-4">
-                                {[{id: 'today', label: '📊 Oggi'}, {id: 'trend', label: '📈 Trend'}, {id: 'goals', label: '🎯 Obiettivi'}].map(t => (
-                                    <button key={t.id} onClick={() => setActiveTab(t.id)} className={`flex-1 py-2 rounded-xl text-sm ${activeTab === t.id ? 'bg-[var(--accent)] text-white' : 'bg-[var(--bg-elevated)]'}`}>{t.label}</button>
+                                {[{id: 'today', label: '📊 Oggi'}, {id: 'stats', label: '📅 Riepilogo'}, {id: 'trend', label: '📈 Trend'}, {id: 'goals', label: '🎯 Obiettivi'}].map(t => (
+                                    <button key={t.id} onClick={() => setActiveTab(t.id)} className={`flex-1 py-2 rounded-xl text-sm font-semibold ${activeTab === t.id ? 'bg-[var(--accent-green)] text-[#03281A]' : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'}`}>{t.label}</button>
                                 ))}
                             </div>
                             
@@ -1772,7 +2228,10 @@
                                     )}
                                     
                                     {/* Add Food Button */}
-                                    <button onClick={() => setShowAddModal(true)} className="w-full btn-primary py-4 rounded-2xl mb-4 text-lg">➕ Aggiungi Pasto</button>
+                                    <div className="grid grid-cols-2 gap-3 mb-4">
+                                        <button onClick={() => setShowPhoto(true)} className="btn-primary py-4 rounded-2xl text-lg">📷 Foto piatto</button>
+                                        <button onClick={() => setShowAddModal(true)} className="btn-ghost py-4 rounded-2xl text-lg font-semibold">➕ Manuale</button>
+                                    </div>
                                     
                                     {/* Entries List */}
                                     <div className="glass-card rounded-2xl overflow-hidden">
@@ -1800,6 +2259,8 @@
                                     </div>
                                 </>
                             )}
+                            
+                            {activeTab === 'stats' && <FoodStats token={token} refreshKey={statsKey} />}
                             
                             {activeTab === 'trend' && trend && (
                                 <div className="space-y-4">
@@ -1895,6 +2356,10 @@
                     </div>
                     
                     {/* Add Food Modal */}
+                    {showPhoto && (
+                        <FoodPhotoWizard token={token} date={selectedDate} onClose={() => setShowPhoto(false)}
+                            onSaved={() => { setShowPhoto(false); setStatsKey(k => k + 1); loadData(); }} />
+                    )}
                     {showAddModal && (
                         <div className="fixed inset-0 bg-black/80 flex items-end lg:items-center justify-center z-50" onClick={() => setShowAddModal(false)}>
                             <div className="bg-[var(--bg-card)] w-full lg:w-[500px] lg:rounded-2xl rounded-t-3xl max-h-[90vh] overflow-hidden" onClick={e => e.stopPropagation()}>
