@@ -15,7 +15,7 @@ class GarminSyncService:
     def __init__(self, encryption_key: str):
         self.encryption_key = encryption_key
     
-    def sync_user(self, user: User, days_back: int = 7, offset_days: int = 0) -> dict:
+    def sync_user(self, user: User, days_back: int = 7, offset_days: int = 0, client=None, activities_since=None) -> dict:
         """
         Sincronizza i dati di un utente.
         
@@ -23,6 +23,8 @@ class GarminSyncService:
             user: User da sincronizzare
             days_back: Quanti giorni sincronizzare
             offset_days: Da quale giorno partire (0 = oggi, 30 = 30 giorni fa)
+            client: client Garmin gia' autenticato (evita un nuovo login)
+            activities_since: se dato, scarica TUTTE le attivita' da quella data (invece delle ultime 20)
         
         Returns:
             dict con risultato sync
@@ -44,8 +46,9 @@ class GarminSyncService:
             if not user.garmin_email or not garmin_password:
                 raise ValueError("Credenziali Garmin non configurate")
             
-            client = Garmin(user.garmin_email, garmin_password)
-            client.login()
+            if client is None:
+                client = Garmin(user.garmin_email, garmin_password)
+                client.login()
             
             # Sync metriche giornaliere (con offset)
             for i in range(days_back):
@@ -58,9 +61,12 @@ class GarminSyncService:
                     result['errors'].append(f"Metrics {day}: {str(e)}")
             
             # Sync attività recenti (solo se offset=0)
-            if offset_days == 0:
+            if offset_days == 0 or activities_since:
                 try:
-                    activities = client.get_activities(0, 20)  # Ultime 20
+                    if activities_since:
+                        activities = client.get_activities_by_date(activities_since.isoformat(), date.today().isoformat())
+                    else:
+                        activities = client.get_activities(0, 20)  # Ultime 20
                     for act in activities:
                         try:
                             synced = self._sync_activity(user, act)

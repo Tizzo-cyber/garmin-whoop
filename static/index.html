@@ -2864,11 +2864,25 @@
             
             const syncYear = async () => {
                 setSyncing(true); setSyncProgress('Avvio...');
+                const headers = { 'Authorization': `Bearer ${token}` };
                 try {
-                    const res = await fetch(`${API}/api/sync/year`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}` } });
-                    setSyncProgress((await res.json()).message || 'Completato!');
+                    const res = await fetch(`${API}/api/sync/year`, { method: 'POST', headers });
+                    const first = await res.json();
+                    if (!res.ok) { setSyncProgress(first.error || 'Errore'); setSyncing(false); return; }
+                    // Poll dell'avanzamento finche' finisce
+                    for (let n = 0; n < 400; n++) {
+                        await new Promise(r => setTimeout(r, 3000));
+                        const st = await (await fetch(`${API}/api/sync/year/status`, { headers })).json();
+                        if (st.status === 'running') {
+                            setSyncProgress(`🔄 ${st.message} — ${st.metrics} giorni, ${st.activities} attività`);
+                        } else {
+                            const errs = (st.errors || []).length ? ` (errori: ${st.errors[0]})` : '';
+                            setSyncProgress((st.status === 'done' ? '✅ ' : '⚠️ ') + (st.message || st.status) + errs);
+                            break;
+                        }
+                    }
                     await refresh();
-                } catch { setSyncProgress('Errore'); }
+                } catch { setSyncProgress('Errore di connessione (il sync continua sul server, riapri tra poco)'); }
                 setSyncing(false);
             };
             

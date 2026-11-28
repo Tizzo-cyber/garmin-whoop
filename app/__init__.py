@@ -217,7 +217,13 @@ def create_app():
         
         return jsonify(result)
     
-    _year_sync_running = set()
+    _year_sync_state = {}  # user_id -> stato avanzamento (in memoria)
+    
+    @app.route('/api/sync/year/status', methods=['GET'])
+    @token_required
+    def sync_year_status(current_user):
+        """Avanzamento del sync annuale"""
+        return jsonify(_year_sync_state.get(current_user.id, {'status': 'idle'}))
     
     @app.route('/api/sync/year', methods=['POST'])
     @token_required
@@ -225,33 +231,54 @@ def create_app():
         """Sincronizza l'ultimo anno da Garmin a blocchi di 30 giorni, in background"""
         if not current_user.garmin_email:
             return jsonify({'error': 'Account Garmin non collegato'}), 400
-        if current_user.id in _year_sync_running:
-            return jsonify({'message': 'Sync anno già in corso, attendi qualche minuto'})
+        st = _year_sync_state.get(current_user.id)
+        if st and st.get('status') == 'running':
+            return jsonify({'message': 'Sync anno già in corso', 'status': st})
         
         user_id = current_user.id
-        _year_sync_running.add(user_id)
+        total = 12
+        state = {'status': 'running', 'block': 0, 'total': total, 'metrics': 0, 'activities': 0,
+                 'errors': [], 'message': 'Login a Garmin...'}
+        _year_sync_state[user_id] = state
         
         def run():
             import time
             try:
                 with app.app_context():
+                    from garminconnect import Garmin
                     user = User.query.get(user_id)
                     service = GarminSyncService(app.config['ENCRYPTION_KEY'])
-                    for block in range(12):
-                        result = service.sync_user(user, days_back=30, offset_days=block * 30)
-                        # Se il login Garmin fallisce, inutile continuare
+                    # Un solo login per tutti i blocchi (meno rischio di blocco da Garmin)
+                    pw = user.get_garmin_password(app.config['ENCRYPTION_KEY'])
+                    client = Garmin(user.garmin_email, pw)
+                    client.login()
+                    since = date.today() - timedelta(days=total * 30)
+                    for block in range(total):
+                        state['block'] = block + 1
+                        state['message'] = f'Blocco {block + 1} di {total}...'
+                        result = service.sync_user(
+                            user, days_back=30, offset_days=block * 30, client=client,
+                            activities_since=since if block == 0 else None)
+                        state['metrics'] += result.get('metrics_synced', 0)
+                        state['activities'] += result.get('activities_synced', 0)
+                        state['errors'].extend(result.get('errors', [])[:3])
+                        state['errors'] = state['errors'][-5:]
                         if not result.get('success'):
-                            break
+                            state['status'] = 'error'
+                            state['message'] = 'Sync interrotto: ' + (result['errors'][0] if result.get('errors') else 'errore')
+                            return
                         time.sleep(3)  # pausa per non farsi bloccare da Garmin
-            except Exception:
+                    state['status'] = 'done'
+                    state['message'] = f"Completato: {state['metrics']} giorni, {state['activities']} attività"
+            except Exception as e:
                 import traceback
                 traceback.print_exc()
-            finally:
-                _year_sync_running.discard(user_id)
+                state['status'] = 'error'
+                state['message'] = 'Login/sync Garmin fallito: ' + str(e)
         
         import threading
         threading.Thread(target=run, daemon=True).start()
-        return jsonify({'message': 'Sync anno avviata in background: servono alcuni minuti, poi aggiorna la pagina'})
+        return jsonify({'message': 'Sync anno avviata', 'status': state})
     
     # ========== METRICS ==========
     
