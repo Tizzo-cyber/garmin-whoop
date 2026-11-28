@@ -819,6 +819,10 @@
             
             const handleAskCoachClick = (coach) => {
                 if (!data) return;
+                if (coach === 'lou') {
+                    onAskCoach(coach, `Guarda i miei dati di ${getPeriodLabel().toLowerCase()}: sonno ${m.sleep_hours?.toFixed(1) || 'N/D'}h, HRV ${m.hrv || 'N/D'} ms, recupero ${m.recovery || 'N/D'}%, sforzo ${m.strain?.toFixed(1) || 'N/D'}/21.\nDal punto di vista mentale cosa noti? Come potrebbero influire su umore, stress e motivazione, e cosa mi consigli?`);
+                    return;
+                }
                 let msg = `Analizza i miei dati di ${getPeriodLabel().toLowerCase()}:\n`;
                 msg += `• Passi: ${m.steps_total?.toLocaleString() || 'N/D'}\n`;
                 msg += `• Calorie: ${m.calories_total?.toLocaleString() || 'N/D'}\n`;
@@ -981,9 +985,10 @@
                                     
                                     <div className="glass p-4">
                                         <h3 className="text-xs font-semibold mb-3 text-center">Chiedi al coach</h3>
-                                        <div className="grid grid-cols-2 gap-2">
+                                        <div className="grid grid-cols-3 gap-2">
                                             <button onClick={() => handleAskCoachClick('sensei')} className="btn-primary py-3 rounded-xl text-sm">🥋 Sensei</button>
                                             <button onClick={() => handleAskCoachClick('sakura')} className="btn-pink py-3 rounded-xl text-sm">🌸 Sakura</button>
+                                            <button onClick={() => handleAskCoachClick('lou')} className="btn-lou py-3 rounded-xl text-sm">🧠 Lou</button>
                                         </div>
                                         <button 
                                             onClick={onDeepAnalysis} 
@@ -2546,9 +2551,10 @@
                             {(summary?.nutrition?.calories > 0 || summary?.yesterday?.calories > 0) && (
                                 <div className="glass-card p-4 rounded-2xl mt-4">
                                     <div className="text-sm font-medium mb-3">💬 Chiedi ai Coach</div>
-                                    <div className="grid grid-cols-3 gap-2">
+                                    <div className="grid grid-cols-2 gap-2">
                                         <button onClick={() => onAskCoach('sensei', 'Analizza la mia alimentazione di oggi e dimmi se è adeguata per i miei allenamenti')} className="btn-primary py-3 rounded-xl text-sm">🥋 Sensei</button>
                                         <button onClick={() => onAskCoach('sakura', 'Come sta andando la mia alimentazione? Noti qualche pattern emotivo?')} className="btn-pink py-3 rounded-xl text-sm">🌸 Sakura</button>
+                                        <button onClick={() => onAskCoach('lou', 'Guarda la mia alimentazione di oggi e di questi giorni: noti segnali emotivi o abitudini, per esempio mangiare per stress, saltare i pasti o strappi la sera? Dimmelo con delicatezza e dammi un piccolo passo concreto.')} className="btn-lou py-3 rounded-xl text-sm">🧠 Lou</button>
                                         <button onClick={() => onDeepAnalysis()} className="bg-purple-600 hover:bg-purple-700 text-white py-3 rounded-xl text-sm">🔬 Dr.Data</button>
                                     </div>
                                 </div>
