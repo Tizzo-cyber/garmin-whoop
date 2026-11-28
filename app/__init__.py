@@ -3799,6 +3799,8 @@ Rispondi SOLO con JSON, niente altro:
         fork_cm = data.get('fork_cm')
         fork_cm = _num(fork_cm, 10, 30, 0) if fork_cm else 0
         note = (data.get('note') or '')[:300]
+        mode = 'package' if data.get('mode') == 'package' else 'plate'
+        pieces = int(_num(data.get('pieces'), 1, 200, 1)) if mode == 'package' else None
 
         scale = f"Il piatto ha un diametro esterno di {plate_cm:.0f} cm."
         if fork_cm:
@@ -3817,10 +3819,28 @@ Regole:
 - Includi anche bevande (bicchieri, bottiglie, lattine: stima i ml e usali come grammi) e snack o dolci visibili (biscotti, barrette, frutta, gelato). Per le bevande i valori per100 sono per 100 ml.
 - I valori per100 sono per 100 g di alimento COSI' COME SERVITO (cotto), secondo tabelle nutrizionali italiane/standard.
 - Stima i grammi dalla scala fornita (diametro del piatto, forchetta) e dall'altezza/volume apparente del cibo.
+- Se ci sono piu' piatti, ciotole o contenitori (es. pasta in un piatto e contorno di spinaci in un altro), il diametro indicato vale per il piatto principale (il piu' grande): stima gli altri contenitori per confronto con quello e con la forchetta, e crea una voce per ogni alimento.
 - Se non sei sicuro, dillo in warnings e abbassa confidence; non inventare cio' che non si vede.
 - Se nella foto non c'e' cibo, rispondi {"dish": "", "confidence": 0, "items": [], "warnings": ["Nessun cibo riconosciuto"]}."""
 
+        PACKAGE_SYSTEM = """Sei un nutrizionista che riconosce prodotti confezionati da una foto (confezione, etichetta, bottiglia, lattina, anche vuote). Rispondi SOLO con un oggetto JSON valido.
+Formato:
+{"dish": "nome del prodotto con marca", "confidence": 0.0-1.0,
+ "items": [{"name": "prodotto (marca)", "piece_grams": peso in grammi (o ml) di UN pezzo/porzione unitaria,
+            "per100": {"kcal": ..., "protein": ..., "carbs": ..., "fat": ...},
+            "confidence": 0.0-1.0, "note": "da dove vengono i valori"}],
+ "warnings": ["cose incerte"]}
+Regole:
+- Se la tabella nutrizionale e' leggibile, usa ESATTAMENTE quei valori per 100 g/ml e il peso per pezzo o per porzione indicato.
+- Se non e' leggibile, riconosci il prodotto (marca e tipo) e usa valori tipici della categoria, dicendolo in note e in warnings. Esempio: frollini con marmellata circa 420-450 kcal per 100 g.
+- piece_grams e' il peso di un singolo pezzo (un biscotto, una barretta, una lattina). Se il prodotto e' una sola unita' (bottiglia, barretta), e' il peso intero.
+- Non inventare marche che non si leggono. Se non capisci il prodotto, lascia items vuoto e scrivi un warning."""
         user_text = scale + (f"\nNota dell'utente: {note}" if note else "") + "\nAnalizza il piatto nella foto."
+        if mode == 'package':
+            system = PACKAGE_SYSTEM
+            user_text = (f"L'utente ha consumato {pieces} pezzi/porzioni di questo prodotto."
+                         + (f"\nNota dell'utente: {note}" if note else "")
+                         + "\nIdentifica il prodotto dalla foto e dai i valori nutrizionali.")
 
         try:
             resp = openai_client.chat.completions.create(
@@ -3869,9 +3889,13 @@ Regole:
             # Coerenza: se le calorie dichiarate si discostano troppo dai macro, uso quelle dei macro
             if macro_kcal > 0 and (kcal == 0 or abs(kcal - macro_kcal) / macro_kcal > 0.35):
                 kcal = macro_kcal
+            piece_g = _num(it.get('piece_grams'), 1, 1000, 0) if mode == 'package' else 0
+            grams = round(piece_g * pieces) if piece_g else round(_num(it.get('grams'), 1, 1500, 100))
             items.append({
                 'name': name,
-                'grams': round(_num(it.get('grams'), 1, 1500, 100)),
+                'grams': max(1, min(3000, grams)),
+                'piece_g': round(piece_g, 1) if piece_g else None,
+                'pieces': pieces if piece_g else None,
                 'per100': {'kcal': round(kcal, 1), 'protein': round(protein, 1), 'carbs': round(carbs, 1), 'fat': round(fat, 1)},
                 'confidence': round(_num(it.get('confidence'), 0, 1, 0.5), 2),
                 'note': str(it.get('note') or '')[:160]

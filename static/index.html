@@ -1640,7 +1640,8 @@
         });
 
         const FoodPhotoWizard = ({ token, date, defaultMeal, onClose, onSaved }) => {
-            const [step, setStep] = useState('setup');            // setup | photo | analyzing | review | saving
+            const [kind, setKind] = useState(null);                // null | plate | drink | snack
+            const [step, setStep] = useState('type');             // type | setup | photo | analyzing | review | saving
             const [plateCm, setPlateCm] = useState(() => parseInt(localStorage.getItem('plateCm')) || 26);
             const [withFork, setWithFork] = useState(() => localStorage.getItem('withFork') !== '0');
             const [forkCm, setForkCm] = useState(() => parseInt(localStorage.getItem('forkCm')) || 19);
@@ -1655,6 +1656,21 @@
             const [portion, setPortion] = useState('ok');
             const [meal, setMeal] = useState(defaultMeal || guessMeal());
             const fileRef = useRef(null);
+            const pkgFileRef = useRef(null);
+            const [pkgOpen, setPkgOpen] = useState(false);
+            const [pkgImage, setPkgImage] = useState(null);
+            const [pkgPieces, setPkgPieces] = useState(1);
+            const [pkgBusy, setPkgBusy] = useState(false);
+
+            const chooseKind = (k) => {
+                setKind(k); setError('');
+                if (k === 'plate') { setStep('setup'); return; }
+                // bibita / snack: niente piatto, niente foto: si sceglie dall'elenco
+                setItems([]); setDish(''); setWarnings([]); setConfidence(1); setOil('normal'); setPortion('ok');
+                setMeal(k === 'snack' ? 'snack' : (defaultMeal || guessMeal()));
+                setStep('review');
+            };
+            const backToType = () => { setKind(null); setStep('type'); setError(''); };
 
             const saveScale = () => {
                 localStorage.setItem('plateCm', String(plateCm));
@@ -1680,7 +1696,7 @@
                     const data = await res.json();
                     if (!res.ok) throw new Error(data.error || 'Errore');
                     if (!data.items || data.items.length === 0) {
-                        setError((data.warnings && data.warnings[0]) || 'Non ho riconosciuto nessun cibo. Prova con una foto più chiara.');
+                        setError(((data.warnings && data.warnings[0]) || 'Non ho riconosciuto nessun cibo. Prova con una foto più chiara.') + ' Se è una confezione o uno snack, chiudi e scegli Snack o Bibita.');
                         setStep('photo'); return;
                     }
                     setItems(data.items); setDish(data.dish || ''); setWarnings(data.warnings || []); setConfidence(data.confidence || 0.5);
@@ -1693,6 +1709,37 @@
             const setName = (i, name) => setItems(prev => prev.map((it, k) => k === i ? { ...it, name } : it));
             const removeItem = (i) => setItems(prev => prev.filter((_, k) => k !== i));
             const addExtra = (ex) => setItems(prev => [...prev, { name: ex.name, grams: ex.grams, unit: ex.unit || 'g', per100: ex.per100, confidence: 1, note: 'aggiunto da te' }]);
+            const onPkgFile = async (e) => {
+                const f = e.target.files && e.target.files[0];
+                if (!f) return;
+                setError('');
+                try { setPkgImage(await fileToDataUrl(f)); } catch { setError('Non riesco a leggere la foto, riprova.'); }
+                e.target.value = '';
+            };
+            const analyzePkg = async () => {
+                setPkgBusy(true); setError('');
+                try {
+                    const res = await fetch(`${API}/api/food/photo/analyze`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                        body: JSON.stringify({ image: pkgImage, mode: 'package', pieces: pkgPieces })
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Errore');
+                    if (!data.items || data.items.length === 0) {
+                        setError((data.warnings && data.warnings[0]) || 'Prodotto non riconosciuto. Prova con una foto più vicina all\'etichetta.');
+                    } else {
+                        setItems(prev => [...prev, ...data.items.map(it => ({ ...it, pieceG: it.piece_g }))]);
+                        if (data.warnings && data.warnings.length) setWarnings(data.warnings);
+                        setPkgOpen(false); setPkgImage(null); setPkgPieces(1);
+                    }
+                } catch (e) { setError(e.message || 'Errore di connessione'); }
+                setPkgBusy(false);
+            };
+            const setPieces = (i, n) => setItems(prev => prev.map((it, k) => {
+                if (k !== i) return it;
+                const pc = Math.max(1, Math.min(200, Math.round(n) || 1));
+                return { ...it, pieces: pc, grams: Math.round(pc * it.pieceG) };
+            }));
             const changePortion = (id) => {
                 const oldF = PORTION_LEVELS.find(p => p.id === portion).f, newF = PORTION_LEVELS.find(p => p.id === id).f;
                 setItems(prev => prev.map(it => ({ ...it, grams: Math.round(it.grams * newF / oldF) })));
@@ -1723,14 +1770,15 @@
                 } catch (e) { setError(e.message || 'Errore di salvataggio'); setStep('review'); }
             };
 
-            const steps = ['setup', 'photo', 'review'];
+            const steps = kind === 'plate' ? ['setup', 'photo', 'review'] : [];
             const stepIdx = Math.max(0, steps.indexOf(step === 'analyzing' ? 'photo' : step === 'saving' ? 'review' : step));
+            const kindTitle = kind === 'drink' ? '🥤 Bibita' : kind === 'snack' ? '🍪 Snack' : kind === 'plate' ? '📷 Piatto da foto' : '➕ Aggiungi';
 
             return (
                 <div className="fixed inset-0 z-[300] flex flex-col" style={{ background: 'var(--bg-base)' }}>
                     <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)] flex-shrink-0" style={{ background: 'var(--bg-primary)' }}>
                         <div>
-                            <div className="font-bold">📷 Foto del piatto</div>
+                            <div className="font-bold">{kindTitle}</div>
                             <div className="flex gap-1.5 mt-1">{steps.map((s, i) => <span key={s} className="h-1.5 rounded-full" style={{ width: 28, background: i <= stepIdx ? 'var(--accent-green)' : 'var(--border-light)' }} />)}</div>
                         </div>
                         <button onClick={onClose} className="w-10 h-10 rounded-full glass-solid text-lg" aria-label="Chiudi">✕</button>
@@ -1739,6 +1787,23 @@
                     <div className="flex-1 overflow-y-auto p-4" style={{ paddingBottom: 'calc(24px + var(--safe-bottom))' }}>
                         <div className="max-w-xl mx-auto">
                             {error && <div className="sync-banner mb-3"><span>⚠️ {error}</span></div>}
+
+                            {step === 'type' && (
+                                <div className="space-y-3">
+                                    <div>
+                                        <h2 className="text-xl font-bold mb-1">Cosa vuoi aggiungere?</h2>
+                                        <p className="text-sm text-[var(--text-muted)]">Scegli, poi ti chiedo solo ciò che serve.</p>
+                                    </div>
+                                    {[['plate', '🍽️', 'Piatto', 'Foto del piatto: riconosco il cibo e stimo le quantità'],
+                                      ['drink', '🥤', 'Bibita', 'Acqua, succo, birra, caffè... scegli dall\'elenco'],
+                                      ['snack', '🍪', 'Snack', 'Biscotti, frutta, barrette, gelato... scegli dall\'elenco']].map(([id, ic, title, sub]) => (
+                                        <button key={id} onClick={() => chooseKind(id)} className="w-full glass p-4 flex items-center gap-4 text-left">
+                                            <span className="text-4xl">{ic}</span>
+                                            <span><span className="block font-bold text-lg">{title}</span><span className="block text-sm text-[var(--text-muted)]">{sub}</span></span>
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
 
                             {step === 'setup' && (
                                 <div className="space-y-4">
@@ -1785,6 +1850,7 @@
                                         )}
                                     </div>
                                     <button onClick={() => { saveScale(); setStep('photo'); }} className="w-full btn-primary py-4 rounded-2xl text-lg">Avanti</button>
+                                    <button onClick={backToType} className="text-sm text-[var(--text-muted)] underline">← Cambia tipo</button>
                                 </div>
                             )}
 
@@ -1827,8 +1893,8 @@
                             {(step === 'review' || step === 'saving') && (
                                 <div className="space-y-4">
                                     <div>
-                                        <h2 className="text-xl font-bold mb-1">3. Controlla e ritocca</h2>
-                                        <p className="text-sm text-[var(--text-muted)]">{dish ? `Riconosciuto: ${dish}. ` : ''}È una stima: correggi grammi e voci dove serve.</p>
+                                        <h2 className="text-xl font-bold mb-1">{kind === 'plate' ? '3. Controlla e ritocca' : kind === 'drink' ? 'Cosa hai bevuto?' : 'Cosa hai mangiato?'}</h2>
+                                        <p className="text-sm text-[var(--text-muted)]">{kind === 'plate' ? `${dish ? `Riconosciuto: ${dish}. ` : ''}È una stima: correggi grammi e voci dove serve.` : 'Tocca per aggiungere, poi regola la quantità con − e +.'}</p>
                                     </div>
                                     {(lowConf || warnings.length > 0) && (
                                         <div className="sync-banner" style={{ display: 'block' }}>
@@ -1838,6 +1904,7 @@
                                     )}
 
                                     <div className="glass overflow-hidden">
+                                        {items.length === 0 && <div className="p-6 text-center text-[var(--text-muted)] text-sm">Ancora niente: scegli qui sotto</div>}
                                         <div className="divide-y divide-[var(--border)]">
                                             {items.map((it, i) => {
                                                 const m = itemMacros(it);
@@ -1848,20 +1915,48 @@
                                                             <button onClick={() => removeItem(i)} className="w-8 h-8 rounded-lg text-[var(--accent-red)]" aria-label="Rimuovi">✕</button>
                                                         </div>
                                                         <div className="flex items-center gap-2 mt-2">
-                                                            <button onClick={() => setGrams(i, it.grams - 10)} className="w-10 h-10 rounded-xl glass-solid text-xl font-bold">−</button>
-                                                            <input type="number" value={it.grams} onChange={e => setGrams(i, parseFloat(e.target.value))} className="input-modern w-20 px-2 py-2 text-center font-bold" />
-                                                            <span className="text-sm text-[var(--text-muted)]">{it.unit || 'g'}</span>
-                                                            <button onClick={() => setGrams(i, it.grams + 10)} className="w-10 h-10 rounded-xl glass-solid text-xl font-bold">+</button>
+                                                            <button onClick={() => it.pieceG ? setPieces(i, (it.pieces || 1) - 1) : setGrams(i, it.grams - 10)} className="w-10 h-10 rounded-xl glass-solid text-xl font-bold">−</button>
+                                                            <input type="number" value={it.pieceG ? it.pieces : it.grams} onChange={e => it.pieceG ? setPieces(i, parseFloat(e.target.value)) : setGrams(i, parseFloat(e.target.value))} className="input-modern w-20 px-2 py-2 text-center font-bold" />
+                                                            <span className="text-sm text-[var(--text-muted)]">{it.pieceG ? 'pezzi' : (it.unit || 'g')}</span>
+                                                            <button onClick={() => it.pieceG ? setPieces(i, (it.pieces || 1) + 1) : setGrams(i, it.grams + 10)} className="w-10 h-10 rounded-xl glass-solid text-xl font-bold">+</button>
                                                             <div className="flex-1 text-right"><span className="font-bold">{Math.round(m.kcal)}</span> <span className="text-xs text-[var(--text-muted)]">kcal</span></div>
                                                         </div>
-                                                        <div className="text-xs text-[var(--text-muted)] mt-1">P {m.protein.toFixed(1)} · C {m.carbs.toFixed(1)} · G {m.fat.toFixed(1)}{it.note ? ` · ${it.note}` : ''}</div>
+                                                        <div className="text-xs text-[var(--text-muted)] mt-1">{it.pieceG ? `${it.grams} g · ` : ''}P {m.protein.toFixed(1)} · C {m.carbs.toFixed(1)} · G {m.fat.toFixed(1)}{it.note ? ` · ${it.note}` : ''}</div>
                                                     </div>
                                                 );
                                             })}
                                         </div>
                                         <div className="p-3 border-t border-[var(--border)]">
-                                            <div className="text-xs text-[var(--text-muted)] mb-2">Aggiungi bibite, snack o ciò che non si vede</div>
-                                            {EXTRA_GROUPS.map(g => (
+                                            {kind !== 'plate' && (
+                                                <div className="mb-3">
+                                                    <input ref={pkgFileRef} type="file" accept="image/*" capture="environment" onChange={onPkgFile} className="hidden" />
+                                                    {!pkgOpen ? (
+                                                        <button onClick={() => setPkgOpen(true)} className="w-full btn-ghost py-3 rounded-xl font-semibold">📷 Da foto confezione</button>
+                                                    ) : (
+                                                        <div className="glass-solid p-3 space-y-3">
+                                                            <p className="text-sm text-[var(--text-muted)]">Fotografa la confezione o l'etichetta, anche vuota: riconosco il prodotto e leggo la tabella nutrizionale se si vede.</p>
+                                                            {pkgImage ? (
+                                                                <img src={pkgImage} alt="Confezione" className="w-full rounded-xl" style={{ maxHeight: '32vh', objectFit: 'cover' }} />
+                                                            ) : (
+                                                                <button onClick={() => pkgFileRef.current && pkgFileRef.current.click()} className="w-full rounded-xl border-2 border-dashed border-[var(--border-light)] py-8 text-center"><div className="text-3xl mb-1">📷</div><div className="font-semibold text-sm">Scatta o scegli una foto</div></button>
+                                                            )}
+                                                            <div className="flex items-center gap-2">
+                                                                <span className="text-sm font-semibold flex-1">Quanti pezzi hai {kind === 'drink' ? 'bevuto' : 'mangiato'}?</span>
+                                                                <button onClick={() => setPkgPieces(n => Math.max(1, n - 1))} className="w-10 h-10 rounded-xl glass-solid text-xl font-bold">−</button>
+                                                                <input type="number" min="1" value={pkgPieces} onChange={e => setPkgPieces(Math.max(1, Math.min(200, parseInt(e.target.value) || 1)))} className="input-modern w-16 px-2 py-2 text-center font-bold" />
+                                                                <button onClick={() => setPkgPieces(n => Math.min(200, n + 1))} className="w-10 h-10 rounded-xl glass-solid text-xl font-bold">+</button>
+                                                            </div>
+                                                            <div className="flex gap-2">
+                                                                <button onClick={() => { setPkgOpen(false); setPkgImage(null); }} className="btn-ghost px-4 py-3 rounded-xl">Annulla</button>
+                                                                {pkgImage && <button onClick={() => pkgFileRef.current && pkgFileRef.current.click()} className="btn-ghost px-4 py-3 rounded-xl">Cambia foto</button>}
+                                                                <button onClick={analyzePkg} disabled={!pkgImage || pkgBusy} className="flex-1 btn-primary py-3 rounded-xl disabled:opacity-50">{pkgBusy ? 'Riconosco...' : 'Riconosci'}</button>
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+                                            <div className="text-xs text-[var(--text-muted)] mb-2">{kind === 'plate' ? 'Aggiungi bibite, snack o ciò che non si vede' : 'Scegli'}</div>
+                                            {EXTRA_GROUPS.filter(g => kind === 'plate' || g.id === kind).map(g => (
                                                 <div key={g.id} className="mb-3 last:mb-0">
                                                     <div className="text-xs font-semibold text-[var(--text-secondary)] mb-1.5">{g.label}</div>
                                                     <div className="flex flex-wrap gap-2">
@@ -1873,7 +1968,7 @@
                                     </div>
 
                                     <div className="glass p-4 space-y-4">
-                                        <div>
+                                        <div style={kind === 'plate' ? undefined : { display: 'none' }}>
                                             <div className="text-sm font-semibold mb-2">Quanto è unto?</div>
                                             <div className="grid grid-cols-4 gap-2">
                                                 {OIL_LEVELS.map(o => (
@@ -1882,7 +1977,7 @@
                                             </div>
                                             <div className="text-xs text-[var(--text-muted)] mt-1">{OIL_LEVELS.find(o => o.id === oil).hint}{oilG !== 0 ? ` (${oilG > 0 ? '+' : ''}${Math.round(oilG * 8.84)} kcal)` : ''}</div>
                                         </div>
-                                        <div>
+                                        <div style={kind === 'plate' ? undefined : { display: 'none' }}>
                                             <div className="text-sm font-semibold mb-2">Porzione</div>
                                             <div className="grid grid-cols-3 gap-2">
                                                 {PORTION_LEVELS.map(p => (
@@ -1902,10 +1997,10 @@
 
                                     <div className="glass-elevated p-4">
                                         <div className="flex items-end justify-between">
-                                            <div><div className="today-label">Totale piatto</div><div className="today-value" style={{ '--tile-color': 'var(--accent-green)' }}>{Math.round(final.kcal)}<span className="today-unit">kcal</span></div></div>
+                                            <div><div className="today-label">{kind === 'plate' ? 'Totale piatto' : 'Totale'}</div><div className="today-value" style={{ '--tile-color': 'var(--accent-green)' }}>{Math.round(final.kcal)}<span className="today-unit">kcal</span></div></div>
                                             <div className="text-right text-sm"><div><b>{final.protein.toFixed(0)} g</b> proteine</div><div><b>{final.carbs.toFixed(0)} g</b> carboidrati</div><div><b>{final.fat.toFixed(0)} g</b> grassi</div></div>
                                         </div>
-                                        <div className="text-xs text-[var(--text-muted)] mt-2">Stima da foto: l'errore tipico è del 20-30%. Meglio correggere se conosci i grammi.</div>
+                                        {kind === 'plate' && <div className="text-xs text-[var(--text-muted)] mt-2">Stima da foto: l'errore tipico è del 20-30%. Meglio correggere se conosci i grammi.</div>}
                                     </div>
                                     <button onClick={save} disabled={step === 'saving' || items.length === 0} className="w-full btn-primary py-4 rounded-2xl text-lg disabled:opacity-50">{step === 'saving' ? 'Salvo...' : 'Salva nel diario'}</button>
                                 </div>
@@ -2260,8 +2355,8 @@
                                     
                                     {/* Add Food Button */}
                                     <div className="grid grid-cols-2 gap-3 mb-4">
-                                        <button onClick={() => setShowPhoto(true)} className="btn-primary py-4 rounded-2xl text-lg">📷 Foto piatto</button>
-                                        <button onClick={() => setShowAddModal(true)} className="btn-ghost py-4 rounded-2xl text-lg font-semibold">➕ Manuale</button>
+                                        <button onClick={() => setShowPhoto(true)} className="btn-primary py-4 rounded-2xl text-lg">📷 Aggiungi</button>
+                                        <button onClick={() => setShowAddModal(true)} className="btn-ghost py-4 rounded-2xl text-lg font-semibold">🔍 Cerca cibo</button>
                                     </div>
                                     
                                     {/* Entries List */}
