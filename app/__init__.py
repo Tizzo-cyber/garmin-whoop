@@ -3767,7 +3767,7 @@ Rispondi SOLO con JSON, niente altro:
     
     # ========== FOOD: FOTO PIATTO (visione) + STATISTICHE ==========
 
-    _photo_calls = {}  # user_id -> [timestamp] (limite di costo: 30 analisi/ora)
+    _photo_calls = {}  # user_id -> [timestamp] (limite di costo: 60 analisi/ora)
 
     def _num(v, lo, hi, default=0.0):
         try:
@@ -3787,7 +3787,7 @@ Rispondi SOLO con JSON, niente altro:
         import time
         now = time.time()
         calls = [t for t in _photo_calls.get(current_user.id, []) if now - t < 3600]
-        if len(calls) >= 30:
+        if len(calls) >= 60:
             return jsonify({'error': "Troppe analisi in un'ora, riprova piu' tardi"}), 429
 
         data = request.get_json() or {}
