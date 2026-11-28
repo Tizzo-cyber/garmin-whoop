@@ -3814,6 +3814,7 @@ Formato:
  "warnings": ["cose incerte: ingredienti nascosti, salse, olio, ecc."]}
 Regole:
 - Un elemento per alimento distinguibile (es. pasta, sugo, parmigiano, pane, insalata), non un elemento unico per tutto il piatto.
+- Includi anche bevande (bicchieri, bottiglie, lattine: stima i ml e usali come grammi) e snack o dolci visibili (biscotti, barrette, frutta, gelato). Per le bevande i valori per100 sono per 100 ml.
 - I valori per100 sono per 100 g di alimento COSI' COME SERVITO (cotto), secondo tabelle nutrizionali italiane/standard.
 - Stima i grammi dalla scala fornita (diametro del piatto, forchetta) e dall'altezza/volume apparente del cibo.
 - Se non sei sicuro, dillo in warnings e abbassa confidence; non inventare cio' che non si vede.

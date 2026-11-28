@@ -1578,12 +1578,38 @@
             { id: 'ok', label: 'Giusta', f: 1 },
             { id: 'big', label: 'Abbondante', f: 1.2 }
         ];
-        const EXTRA_FOODS = [
-            { name: 'Olio extravergine', grams: 10, per100: { kcal: 884, protein: 0, carbs: 0, fat: 100 } },
-            { name: 'Burro', grams: 10, per100: { kcal: 717, protein: 0.9, carbs: 0.1, fat: 81 } },
-            { name: 'Parmigiano', grams: 10, per100: { kcal: 392, protein: 33, carbs: 0, fat: 28 } },
-            { name: 'Pane', grams: 30, per100: { kcal: 270, protein: 8.5, carbs: 56, fat: 0.5 } },
-            { name: 'Maionese', grams: 15, per100: { kcal: 680, protein: 1, carbs: 2, fat: 75 } }
+        // Extra aggiungibili al piatto: valori per 100 g (le bibite per 100 ml, 1 ml ≈ 1 g)
+        const EXTRA_GROUPS = [
+            { id: 'cond', label: 'Condimenti e pane', items: [
+                { name: 'Olio extravergine', grams: 10, unit: 'g', per100: { kcal: 884, protein: 0, carbs: 0, fat: 100 } },
+                { name: 'Burro', grams: 10, unit: 'g', per100: { kcal: 717, protein: 0.9, carbs: 0.1, fat: 81 } },
+                { name: 'Parmigiano', grams: 10, unit: 'g', per100: { kcal: 392, protein: 33, carbs: 0, fat: 28 } },
+                { name: 'Pane', grams: 30, unit: 'g', per100: { kcal: 270, protein: 8.5, carbs: 56, fat: 0.5 } },
+                { name: 'Maionese', grams: 15, unit: 'g', per100: { kcal: 680, protein: 1, carbs: 2, fat: 75 } }
+            ] },
+            { id: 'drink', label: '🥤 Bibite', items: [
+                { name: 'Acqua', grams: 250, unit: 'ml', per100: { kcal: 0, protein: 0, carbs: 0, fat: 0 }, zero: true },
+                { name: 'Bibita zuccherata (cola, aranciata)', grams: 330, unit: 'ml', per100: { kcal: 42, protein: 0, carbs: 10.6, fat: 0 } },
+                { name: 'Bibita zero', grams: 330, unit: 'ml', per100: { kcal: 0.5, protein: 0, carbs: 0, fat: 0 } },
+                { name: 'Succo di frutta', grams: 200, unit: 'ml', per100: { kcal: 46, protein: 0.5, carbs: 11, fat: 0.1 } },
+                { name: 'Birra', grams: 330, unit: 'ml', per100: { kcal: 43, protein: 0.5, carbs: 3.6, fat: 0 } },
+                { name: 'Vino', grams: 125, unit: 'ml', per100: { kcal: 80, protein: 0.1, carbs: 2.6, fat: 0 } },
+                { name: 'Latte parz. scremato', grams: 200, unit: 'ml', per100: { kcal: 46, protein: 3.4, carbs: 4.9, fat: 1.6 } },
+                { name: 'Caffè', grams: 30, unit: 'ml', per100: { kcal: 2, protein: 0.1, carbs: 0.3, fat: 0 } },
+                { name: 'Cappuccino', grams: 150, unit: 'ml', per100: { kcal: 40, protein: 2.5, carbs: 3.5, fat: 1.8 } }
+            ] },
+            { id: 'snack', label: '🍪 Snack', items: [
+                { name: 'Biscotti', grams: 30, unit: 'g', per100: { kcal: 430, protein: 7, carbs: 70, fat: 14 } },
+                { name: 'Barretta cioccolato', grams: 40, unit: 'g', per100: { kcal: 480, protein: 6, carbs: 60, fat: 24 } },
+                { name: 'Barretta proteica', grams: 45, unit: 'g', per100: { kcal: 370, protein: 33, carbs: 35, fat: 12 } },
+                { name: 'Patatine', grams: 30, unit: 'g', per100: { kcal: 540, protein: 6, carbs: 53, fat: 34 } },
+                { name: 'Cioccolato', grams: 20, unit: 'g', per100: { kcal: 540, protein: 6, carbs: 57, fat: 31 } },
+                { name: 'Frutta fresca', grams: 150, unit: 'g', per100: { kcal: 52, protein: 0.5, carbs: 13, fat: 0.2 } },
+                { name: 'Frutta secca', grams: 30, unit: 'g', per100: { kcal: 600, protein: 20, carbs: 15, fat: 53 } },
+                { name: 'Yogurt', grams: 125, unit: 'g', per100: { kcal: 61, protein: 3.8, carbs: 4.7, fat: 3.2 } },
+                { name: 'Gelato', grams: 70, unit: 'g', per100: { kcal: 200, protein: 3.5, carbs: 24, fat: 10 } },
+                { name: 'Brioche / cornetto', grams: 60, unit: 'g', per100: { kcal: 400, protein: 7, carbs: 48, fat: 20 } }
+            ] }
         ];
         const PLATE_PRESETS = [
             { cm: 20, label: 'Dessert' }, { cm: 24, label: 'Fondo' }, { cm: 26, label: 'Piano' },
@@ -1666,7 +1692,7 @@
             const setGrams = (i, g) => setItems(prev => prev.map((it, k) => k === i ? { ...it, grams: Math.max(0, Math.min(1500, Math.round(g) || 0)) } : it));
             const setName = (i, name) => setItems(prev => prev.map((it, k) => k === i ? { ...it, name } : it));
             const removeItem = (i) => setItems(prev => prev.filter((_, k) => k !== i));
-            const addExtra = (ex) => setItems(prev => [...prev, { name: ex.name, grams: ex.grams, per100: ex.per100, confidence: 1, note: 'aggiunto da te' }]);
+            const addExtra = (ex) => setItems(prev => [...prev, { name: ex.name, grams: ex.grams, unit: ex.unit || 'g', per100: ex.per100, confidence: 1, note: 'aggiunto da te' }]);
             const changePortion = (id) => {
                 const oldF = PORTION_LEVELS.find(p => p.id === portion).f, newF = PORTION_LEVELS.find(p => p.id === id).f;
                 setItems(prev => prev.map(it => ({ ...it, grams: Math.round(it.grams * newF / oldF) })));
@@ -1824,7 +1850,7 @@
                                                         <div className="flex items-center gap-2 mt-2">
                                                             <button onClick={() => setGrams(i, it.grams - 10)} className="w-10 h-10 rounded-xl glass-solid text-xl font-bold">−</button>
                                                             <input type="number" value={it.grams} onChange={e => setGrams(i, parseFloat(e.target.value))} className="input-modern w-20 px-2 py-2 text-center font-bold" />
-                                                            <span className="text-sm text-[var(--text-muted)]">g</span>
+                                                            <span className="text-sm text-[var(--text-muted)]">{it.unit || 'g'}</span>
                                                             <button onClick={() => setGrams(i, it.grams + 10)} className="w-10 h-10 rounded-xl glass-solid text-xl font-bold">+</button>
                                                             <div className="flex-1 text-right"><span className="font-bold">{Math.round(m.kcal)}</span> <span className="text-xs text-[var(--text-muted)]">kcal</span></div>
                                                         </div>
@@ -1834,10 +1860,15 @@
                                             })}
                                         </div>
                                         <div className="p-3 border-t border-[var(--border)]">
-                                            <div className="text-xs text-[var(--text-muted)] mb-2">Aggiungi qualcosa che non si vede</div>
-                                            <div className="flex flex-wrap gap-2">
-                                                {EXTRA_FOODS.map(ex => <button key={ex.name} onClick={() => addExtra(ex)} className="chip-link" style={{ padding: '6px 12px', fontSize: 13 }}>+ {ex.name} {ex.grams} g</button>)}
-                                            </div>
+                                            <div className="text-xs text-[var(--text-muted)] mb-2">Aggiungi bibite, snack o ciò che non si vede</div>
+                                            {EXTRA_GROUPS.map(g => (
+                                                <div key={g.id} className="mb-3 last:mb-0">
+                                                    <div className="text-xs font-semibold text-[var(--text-secondary)] mb-1.5">{g.label}</div>
+                                                    <div className="flex flex-wrap gap-2">
+                                                        {g.items.map(ex => <button key={ex.name} onClick={() => addExtra(ex)} className="chip-link" style={{ padding: '6px 12px', fontSize: 13 }}>+ {ex.name} {ex.grams} {ex.unit}</button>)}
+                                                    </div>
+                                                </div>
+                                            ))}
                                         </div>
                                     </div>
 
