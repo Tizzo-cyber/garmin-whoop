@@ -55,6 +55,7 @@ def create_app():
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS weight_goal_kg FLOAT",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS goal_date DATE",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS goal_rate FLOAT",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_plan BOOLEAN DEFAULT TRUE",
                 # Cycle tracking (Dr. Stacy Sims)
                 "ALTER TABLE gym_profiles ADD COLUMN IF NOT EXISTS track_cycle BOOLEAN DEFAULT FALSE",
                 "ALTER TABLE gym_profiles ADD COLUMN IF NOT EXISTS cycle_length INTEGER DEFAULT 28",
@@ -3699,6 +3700,7 @@ Rispondi SOLO con JSON, niente altro:
             current_user.carbs_goal = int(data['carbs_goal'])
         if 'fat_goal' in data:
             current_user.fat_goal = int(data['fat_goal'])
+        current_user.auto_plan = False   # ha scelto i suoi numeri: il piano peso non li sovrascrive piu'
         
         db.session.commit()
         
@@ -4004,7 +4006,8 @@ Rispondi SOLO con JSON, niente altro:
         out = {
             'entries': [{'id': r.id, 'date': r.date.isoformat(), 'weight': r.weight_kg, 'trend': trend[i]} for i, r in enumerate(rows)],
             'profile': {'height_cm': user.height_cm, 'sex': user.sex, 'goal_kg': user.weight_goal_kg,
-                        'goal_date': user.goal_date.isoformat() if user.goal_date else None, 'goal_rate': user.goal_rate},
+                        'goal_date': user.goal_date.isoformat() if user.goal_date else None, 'goal_rate': user.goal_rate,
+                        'auto_plan': user.auto_plan is not False, 'calorie_goal': user.calorie_goal},
             'alerts': [], 'plan': None, 'prediction': None
         }
         if not rows:
@@ -4069,6 +4072,28 @@ Rispondi SOLO con JSON, niente altro:
                 "mai diete estreme, digiuni o scorciatoie. Se l'utente e' ossessivo con il peso, salta pasti o parla di punirsi col cibo, "
                 "rispondi con calore e suggerisci di parlarne con un medico o uno psicologo. Dr.ssa Lou e' il coach giusto per questi temi.")
 
+    def _auto_apply_plan(user):
+        """Se l'utente ha un obiettivo di peso e il piano e' calcolabile, aggiorna da solo gli obiettivi del Food.
+        Si adatta a ogni pesata, ma solo se la differenza e' di almeno 50 kcal (evita oscillazioni inutili).
+        Ritorna le calorie impostate, oppure None se non ha cambiato niente."""
+        if user.auto_plan is False or not user.weight_goal_kg:
+            return None
+        rows = _weight_rows(user.id, 120)
+        if not rows:
+            return None
+        plan = _weight_plan(user, _trend_values(rows)[-1])
+        if not plan.get('ok'):
+            return None
+        first_time = user.calorie_goal is None
+        if not first_time and abs(plan['calories'] - (user.calorie_goal or 0)) < 50 and user.protein_goal == plan['protein']:
+            return None
+        user.calorie_goal = plan['calories']
+        user.protein_goal = plan['protein']
+        user.carbs_goal = plan['carbs']
+        user.fat_goal = plan['fat']
+        db.session.commit()
+        return plan['calories']
+
     @app.route('/api/weight/summary', methods=['GET'])
     @token_required
     def weight_summary(current_user):
@@ -4098,7 +4123,7 @@ Rispondi SOLO con JSON, niente altro:
         else:
             db.session.add(WeightEntry(user_id=current_user.id, date=d, weight_kg=round(kg, 1)))
         db.session.commit()
-        return jsonify({'success': True})
+        return jsonify({'success': True, 'plan_applied': _auto_apply_plan(current_user)})
 
     @app.route('/api/weight/<int:entry_id>', methods=['DELETE'])
     @token_required
@@ -4130,8 +4155,13 @@ Rispondi SOLO con JSON, niente altro:
         if 'goal_rate' in data:
             r = _num(data.get('goal_rate'), 0, 2, 0)
             current_user.goal_rate = round(r, 2) if r > 0 else None
+        if 'auto_plan' in data:
+            current_user.auto_plan = bool(data['auto_plan'])
         db.session.commit()
-        return jsonify(_weight_summary(current_user))
+        applied = _auto_apply_plan(current_user)
+        out = _weight_summary(current_user)
+        out['plan_applied'] = applied
+        return jsonify(out)
 
     @app.route('/api/weight/import-garmin', methods=['POST'])
     @token_required
@@ -4192,6 +4222,7 @@ Rispondi SOLO con JSON, niente altro:
             print(f"Garmin weigh-ins error: {e}")
 
         db.session.commit()
+        result['plan_applied'] = _auto_apply_plan(current_user)
         return jsonify({'success': True, **result})
 
     @app.route('/api/weight/apply-plan', methods=['POST'])
@@ -4208,6 +4239,7 @@ Rispondi SOLO con JSON, niente altro:
         current_user.protein_goal = plan['protein']
         current_user.carbs_goal = plan['carbs']
         current_user.fat_goal = plan['fat']
+        current_user.auto_plan = True
         db.session.commit()
         return jsonify({'success': True, 'calories': plan['calories'], 'protein': plan['protein'], 'carbs': plan['carbs'], 'fat': plan['fat']})
 

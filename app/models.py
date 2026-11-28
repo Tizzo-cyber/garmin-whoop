@@ -49,6 +49,7 @@ class User(db.Model):
     weight_goal_kg = db.Column(db.Float)
     goal_date = db.Column(db.Date)
     goal_rate = db.Column(db.Float)                        # kg a settimana scelti (sempre limitati dal tetto di sicurezza)
+    auto_plan = db.Column(db.Boolean, default=True)        # aggiorna da solo gli obiettivi del Food dal piano peso
     
     # Timestamps
     created_at = db.Column(db.DateTime, default=datetime.utcnow)

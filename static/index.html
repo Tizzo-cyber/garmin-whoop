@@ -2708,7 +2708,7 @@
                     const res = await fetch(`${API}/api/weight`, { method: 'POST', headers: H, body: JSON.stringify({ weight_kg: v, date: wDate }) });
                     const d = await res.json();
                     if (!res.ok) { setMsg(d.error || 'Errore'); return; }
-                    setKg(''); setMsg('Salvato ✓'); load();
+                    setKg(''); setMsg(d.plan_applied ? `Salvato ✓ Obiettivo calorie del Food aggiornato: ${d.plan_applied} kcal` : 'Salvato ✓'); load();
                 } catch { setMsg('Errore di connessione'); }
             };
             const importGarmin = async () => {
@@ -2733,7 +2733,7 @@
                 try {
                     const body = { height_cm: form.height_cm || 0, sex: form.sex, goal_kg: form.goal_kg || 0, goal_date: form.goal_date || '', goal_rate: form.goal_rate || 0 };
                     const res = await fetch(`${API}/api/weight/profile`, { method: 'PUT', headers: H, body: JSON.stringify(body) });
-                    if (res.ok) { setData(await res.json()); setPlanMsg('Piano aggiornato'); } else setPlanMsg('Errore nel salvataggio');
+                    if (res.ok) { const r = await res.json(); setData(r); setPlanMsg(r.plan_applied ? `Piano aggiornato ✓ Obiettivi del Food impostati: ${r.plan_applied} kcal` : 'Piano aggiornato'); } else setPlanMsg('Errore nel salvataggio');
                 } catch { setPlanMsg('Errore di connessione'); }
             };
             const applyPlan = async () => {
@@ -2865,6 +2865,10 @@
                                             <input type="range" min="0.05" max={cap} step="0.05" value={Math.min(sliderVal, cap)} onChange={e => setForm({ ...form, goal_rate: parseFloat(e.target.value) })} className="w-full" />
                                             <div className="text-xs text-[var(--text-muted)]">Più lento è più facile da mantenere e protegge il muscolo.</div>
                                         </div>
+                                        <label className="flex items-center justify-between gap-3 text-sm">
+                                            <span><span className="font-semibold">Aggiorna da solo gli obiettivi del Food</span><br /><span className="text-xs text-[var(--text-muted)]">Si adatta a ogni pesata; cambia solo se la differenza è di almeno 50 kcal</span></span>
+                                            <input type="checkbox" checked={d.profile.auto_plan !== false} onChange={async e => { try { const res = await fetch(`${API}/api/weight/profile`, { method: 'PUT', headers: H, body: JSON.stringify({ auto_plan: e.target.checked }) }); if (res.ok) { const r = await res.json(); setData(r); setPlanMsg(r.plan_applied ? `Obiettivi del Food impostati: ${r.plan_applied} kcal` : (e.target.checked ? 'Automatico attivo' : 'Automatico spento')); } } catch {} }} className="w-6 h-6" />
+                                        </label>
                                         <button onClick={saveGoal} className="w-full btn-primary py-3 rounded-xl">Calcola il piano</button>
                                     </>
                                 )}
@@ -2882,7 +2886,7 @@
                                             ))}
                                         </div>
                                         <p className="text-xs text-[var(--text-muted)]">Fabbisogno stimato {plan.tdee} kcal ({plan.tdee_source === 'trend' ? 'calcolato dal tuo peso e dai pasti registrati negli ultimi 28 giorni' : plan.tdee_source === 'garmin' ? 'dal tuo Garmin, ultimi 14 giorni' : 'formula: registra i pasti e il peso per renderlo preciso'}). Ritmo del piano: {plan.rate_kg_week} kg/sett{plan.date_at_plan ? `, obiettivo verso il ${fmtLong(plan.date_at_plan)}` : ''}.</p>
-                                        <button onClick={applyPlan} className="w-full btn-ghost py-3 rounded-xl font-semibold">Usa come obiettivi del Food</button>
+                                        {d.profile.auto_plan === false && <button onClick={applyPlan} className="w-full btn-ghost py-3 rounded-xl font-semibold">Usa come obiettivi del Food (riattiva l'automatico)</button>}
                                     </div>
                                 )}
                                 {planMsg && <p className="text-xs text-center text-[var(--text-secondary)]">{planMsg}</p>}
