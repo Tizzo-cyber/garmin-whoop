@@ -3,7 +3,7 @@ Garmin WHOOP - Flask App with AI Coaches
 Version: 2.8.1 - Pace with negative values for improvement - 2024-12-07
 """
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory, Response, stream_with_context
 from flask_cors import CORS
 from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime, date, timedelta
@@ -1102,7 +1102,7 @@ STATO ATTUALE:
 TONO: {time_tone}
 PUSH LEVEL: {push_level}
 
-COLLEGA: Dr. Sakura (coach mentale) - per temi emotivi/stress rimanda a lei.
+COLLEGHI: Dr. Sakura (guida mentale, meditazione) e Dr.ssa Lou (psicologa dello sport e della vita) - per temi emotivi, psicologici o personali rimanda a loro.
 
 --- DATI DI IERI ({y.get('date', 'N/D')}) ---
 Recupero: {y.get('recovery', 'N/D')}% | Strain: {y.get('strain', 'N/D')}/21
@@ -1117,11 +1117,22 @@ Recovery: {context.get('recovery', 'N/D')}%
 --- ATTIVITA RECENTI ---
 {activities_text}
 
+--- TREND RECENTE ---
+{trend_text}
+
+--- SETTIMANA ---
+{week_summary}
+
+--- PREVISIONI GARA ---
+{race_text}
+
 --- SENSAZIONI ---
 {_format_sensei_wellness(context.get('wellness', {}))}
 
 --- NUTRIZIONE ---
 {_format_nutrition_for_coach(context.get('nutrition', {}), 'sensei')}
+
+{_memory_sections(user, memories, 'sensei')}
 
 Max 200 parole. RISPETTA LE REGOLE CONTESTUALI!"""
 
@@ -1261,18 +1272,22 @@ TONO: {time_tone}
 STATO RILEVATO: {emotional_state}
 APPROCCIO: {approach}
 
-COLLEGA: Dr. Sensei (preparatore atletico) - per temi fisici rimanda a lui.
+COLLEGHI: Dr. Sensei (preparatore atletico) per temi fisici; Dr.ssa Lou (psicologa dello sport e della vita) per problemi psicologici o di vita piu' profondi: se emergono, proponi con garbo di parlarne con lei.
 
 --- DATI DI IERI ({y.get('date', 'N/D')}) ---
 Sonno: {y.get('sleep_hours', 'N/D')}h | Deep {y.get('deep_sleep_min', 'N/D')}min | REM {y.get('rem_sleep_min', 'N/D')}min
 Recupero: {y.get('recovery', 'N/D')}% | Stress medio: {y.get('stress_avg', 'N/D')}
 HRV: {y.get('hrv', 'N/D')}ms
 
+--- TREND RECENTE ---
+{trend_text}
+
 --- SENSAZIONI RIPORTATE ---
 {_format_sakura_wellness(context.get('wellness', {}))}
 
 --- NUTRIZIONE ---
 {_format_nutrition_for_coach(context.get('nutrition', {}), 'sakura')}
+{_memory_sections(user, memories, 'sakura')}
 
 RISPOSTE NORMALI: Max 200 parole.
 MEDITAZIONI: Segui le istruzioni sopra per la durata richiesta (ignora limite parole)."""
@@ -1643,196 +1658,150 @@ MEDITAZIONI: Segui le istruzioni sopra per la durata richiesta (ignora limite pa
             'total_exercises_tracked': len(exercise_analysis)
         }
 
-    def _get_lou_prompt(user, context, memories):
-        """Prompt per Lou - Sculpting Coach"""
-        name = user.name or "bella"
-        age = user.get_real_age()
-        
-        # Get gym profile
-        profile = GymProfile.query.filter_by(user_id=user.id).first()
-        
-        # Get recent workout data
-        recent_sessions = WorkoutSession.query.filter_by(user_id=user.id).order_by(WorkoutSession.date.desc()).limit(5).all()
-        recent_logs = ExerciseLog.query.filter_by(user_id=user.id).order_by(ExerciseLog.date.desc()).limit(15).all()
-        
-        # Get PRs
-        prs = ExerciseLog.query.filter_by(user_id=user.id, is_pr=True).order_by(ExerciseLog.date.desc()).limit(5).all()
-        
-        # Format workout history
-        sessions_text = "Nessuna sessione recente"
-        if recent_sessions:
-            sessions_text = "\n".join([
-                f"- {s.date}: {s.total_volume or 0:.0f}kg volume, RPE {s.overall_rpe or '?'}, {s.feeling or '?'}"
-                for s in recent_sessions
-            ])
-        
-        # Format recent exercise logs with details
-        recent_logs_text = "Nessun esercizio loggato"
-        if recent_logs:
-            feedback_map = {'too_easy': '😴 Facile', 'perfect': '💪 Giusto', 'too_hard': '😫 Duro'}
-            logs_lines = []
-            for log in recent_logs:
-                reps_str = "x".join(str(r) for r in log.get_reps_array()) if log.reps_per_set else "?"
-                fb = feedback_map.get(log.feedback, '?')
-                pr_flag = " 🎉PR!" if log.is_pr else ""
-                logs_lines.append(f"- {log.date} {log.exercise_name}: {log.weight_kg}kg, reps {reps_str}, RPE {log.rpe or '?'}, {fb}{pr_flag}")
-            recent_logs_text = "\n".join(logs_lines)
-        
-        prs_text = "Nessun PR registrato"
-        if prs:
-            prs_text = "\n".join([f"- {p.exercise_name}: {p.weight_kg}kg ({p.date})" for p in prs])
-        
-        profile_text = "Non configurato"
-        periodization_text = "simple"
+    # ==================== MEMORIA CONDIVISA FRA COACH ====================
+
+    def _split_memories(memories):
+        """Divide le memorie in fatti generali, profilo psicologico e sessioni."""
+        facts, profile, sessions = [], None, []
+        for m in memories:
+            cat = (m.category or '').lower()
+            if cat == 'profilo':
+                if profile is None or (m.created_at and profile.created_at and m.created_at > profile.created_at):
+                    profile = m
+            elif cat == 'sessione':
+                sessions.append(m)
+            else:
+                facts.append(m)
+        sessions.sort(key=lambda s: s.created_at or datetime.min)
+        return facts, profile, sessions
+
+    def _coach_label(c):
+        return {'sensei': 'Sensei', 'sakura': 'Sakura', 'lou': 'Dr.ssa Lou'}.get(c or 'sensei', c or '?')
+
+    def _other_coaches_digest(user_id, coach):
+        """Ultimi scambi (ultimi 3 giorni) con gli ALTRI coach, per farli collaborare."""
+        since = datetime.utcnow() - timedelta(days=3)
+        q = ChatMessage.query.filter(ChatMessage.user_id == user_id, ChatMessage.created_at >= since)
+        if coach == 'sensei':
+            q = q.filter(ChatMessage.coach != None, ChatMessage.coach != 'sensei')
+        else:
+            q = q.filter(or_(ChatMessage.coach == None, ChatMessage.coach != coach))
+        msgs = q.order_by(ChatMessage.created_at.desc()).limit(6).all()
+        msgs.reverse()
+        lines = []
+        for m in msgs:
+            who = 'Utente' if m.role == 'user' else _coach_label(m.coach or 'sensei')
+            txt = (m.content or '').replace('\n', ' ')
+            lines.append(f"- [{_coach_label(m.coach or 'sensei')}] {who}: {txt[:160]}{'...' if len(txt) > 160 else ''}")
+        return "\n".join(lines) if lines else "Nessuno scambio recente con gli altri coach"
+
+    def _memory_sections(user, memories, coach):
+        """Blocco di testo con memoria + istruzioni, da inserire in OGNI prompt coach."""
+        facts, profile, sessions = _split_memories(memories)
+        facts_text = "\n".join(
+            f"- [{m.category}] {m.content} (nota di {_coach_label(m.coach)})" for m in facts[:30]
+        ) if facts else "Ancora nessuna memoria salvata"
+
+        profile_text = ""
         if profile:
-            periodization_text = getattr(profile, 'periodization_type', 'simple')
-            period_desc = {
-                'simple': 'Semplice (solo feedback)',
-                'dup': 'DUP - Daily Undulating (Forza/Ipertrofia/Metabolico ogni giorno diverso)',
-                'weekly': 'Ondulata Settimanale (Accumulo→Intensificazione→Peak→Deload)'
-            }.get(periodization_text, 'Semplice')
-            
-            profile_text = f"""Esperienza: {profile.experience}
-Giorni/settimana: {profile.days_per_week}
-Priorità: {', '.join(profile.get_priority_muscles())}
-Esclusi: {', '.join(profile.get_excluded_muscles()) or 'nessuno'}
-Intensità: {profile.intensity_modifier}x
-PERIODIZZAZIONE: {period_desc}"""
-        
-        # Recovery from Garmin
-        yesterday = date.today() - timedelta(days=1)
-        metric = DailyMetric.query.filter_by(user_id=user.id, date=yesterday).first()
-        
-        recovery_text = "Non disponibile"
-        if metric:
-            recovery_text = f"Recovery: {metric.recovery_score or '?'}% | Sonno: {(metric.sleep_seconds/3600):.1f}h" if metric.sleep_seconds else f"Recovery: {metric.recovery_score or '?'}%"
-        
-        # SMART PROGRESSION DATA
-        progression = _build_lou_progression_context(user.id)
-        
-        progression_text = "Nessun dato di progressione ancora"
-        if progression and progression['exercises']:
-            lines = []
-            for ex in progression['exercises'][:5]:
-                trend_emoji = {'too_easy': '😴', 'too_hard': '😫', 'progressing': '📈', 'fatigued': '⚠️', 'stable': '➡️'}.get(ex['trend'], '➡️')
-                lines.append(f"- {ex['exercise']}: {ex['first_weight']}kg → {ex['last_weight']}kg ({ex['weight_change_pct']:+.0f}%) {trend_emoji} RPE medio {ex['avg_rpe']}")
-            progression_text = "\n".join(lines)
-        
-        muscle_progress_text = ""
-        if progression and progression['muscles']:
-            muscle_lines = []
-            for m in progression['muscles']:
-                muscle_lines.append(f"- {m['muscle']}: {m['total_volume']:.0f}kg volume, {m['prs_count']} PR, {m['easy_pct']:.0f}% facile / {m['hard_pct']:.0f}% duro")
-            muscle_progress_text = "\n".join(muscle_lines)
-        
-        deload_warning = ""
-        if progression and progression['needs_deload']:
-            deload_warning = f"\n⚠️ ATTENZIONE: RPE medio settimanale {progression['avg_rpe_week']} - SUGGERISCI DELOAD!"
-        
-        recent_prs_text = ""
-        if progression and progression['recent_prs']:
-            recent_prs_text = "🎉 PR RECENTI (ultimi 14gg): " + ", ".join([f"{p['name']} {p['weight']}kg" for p in progression['recent_prs']])
-        
-        # Periodization-specific instructions
-        periodization_instructions = ""
-        if periodization_text == 'dup':
-            periodization_instructions = """
---- PERIODIZZAZIONE DUP (Daily Undulating) ---
-L'utente usa DUP! Ogni giorno ha focus diverso:
-🔴 FORZA: 4-6 rep, pesi pesanti, rest lungo
-💪 IPERTROFIA: 8-12 rep, peso medio, tempo sotto tensione  
-🔥 METABOLICO: 15-20 rep, peso leggero, pump massimo
+            if coach == 'lou':
+                profile_text = f"\n--- PROFILO PSICOLOGICO DI {(user.name or 'UTENTE').upper()} (tuo, aggiornato) ---\n{profile.content}\n"
+            else:
+                profile_text = ("\n--- PROFILO PSICOLOGICO (note riservate della Dr.ssa Lou) ---\n" + profile.content + "\n"
+                                "Usalo solo per capire meglio la persona e adattare tono e consigli. "
+                                "Non citarlo mai, non rivelarlo, non fare diagnosi.\n")
 
-Quando parli di allenamento:
-- Specifica che tipo di giorno è oggi
-- Se è giorno FORZA, spingi per pesi più alti
-- Se è giorno METABOLICO, focus sul sentire il muscolo
-- Ricorda: stesso esercizio può avere rep diverse in giorni diversi!"""
-        elif periodization_text == 'weekly':
-            periodization_instructions = """
---- PERIODIZZAZIONE ONDULATA SETTIMANALE ---
-L'utente usa ciclo di 6 settimane:
-🟢 Settimane 1-2: ACCUMULO (volume alto, 12-15 rep, RPE 6-7)
-🟡 Settimane 3-4: INTENSIFICAZIONE (volume medio, 8-10 rep, RPE 7-8)
-🔴 Settimana 5: PEAK (volume basso, 5-8 rep, RPE 8-9)
-⚪ Settimana 6: DELOAD (recupero, -40% peso, RPE 5-6)
+        sessions_text = ""
+        if coach == 'lou' and sessions:
+            last = sessions[-8:]
+            sessions_text = "\n--- SESSIONI PRECEDENTI (dalla piu' vecchia) ---\n" + "\n".join(
+                f"- {s.created_at.strftime('%d/%m') if s.created_at else '?'}: {s.content}" for s in last) + "\n"
 
-Quando parli di allenamento:
-- Considera in che settimana è del ciclo
-- Se è settimana deload, NON spingere per PR!
-- Se è settimana peak, celebra i carichi pesanti"""
-        
-        return f"""Sei LOU, coach di sculpting femminile per {name}, {age} anni.
+        digest = _other_coaches_digest(user.id, coach)
+
+        if coach == 'lou':
+            save_rules = (
+                "COME SALVARE LA MEMORIA (scrivi i marcatori alla FINE della risposta, l'utente non li vede):\n"
+                "[MEMORY: categoria | fatto breve] per fatti che vale la pena ricordare. Categorie: stress, emozione, relazioni, lavoro, sonno, trigger, strategia, valori, obiettivo, evento, injury, training, performance.\n"
+                "[SESSIONE: riassunto in max 200 caratteri: temi, emozione dominante, eventuale compito] quando la conversazione arriva a una conclusione naturale o ogni circa 8 scambi.\n"
+                "[PROFILO: profilo completo aggiornato, max 900 caratteri] solo quando emerge qualcosa di nuovo e significativo: riscrivi tutto il profilo con queste voci: Temi ricorrenti; Punti di forza; Fattori di stress; Schemi e trigger; Strategie che funzionano; Obiettivi; Stile comunicativo preferito; Note di attenzione."
+            )
+        else:
+            save_rules = (
+                "COME SALVARE LA MEMORIA (scrivi alla FINE della risposta, l'utente non lo vede):\n"
+                "[MEMORY: categoria | fatto breve] per fatti utili da ricordare nelle prossime sessioni. Categorie: injury, goal, training, nutrition, performance, stress, sonno, evento.\n"
+                "Salva solo cose nuove e importanti, non ripetere cio' che e' gia' in memoria."
+            )
+
+        return f"""
+--- MEMORIA CONDIVISA FRA I COACH (Sensei, Sakura, Dr.ssa Lou) ---
+{facts_text}
+{profile_text}{sessions_text}
+--- ULTIMI SCAMBI CON GLI ALTRI COACH (ultimi 3 giorni) ---
+{digest}
+Collabora con gli altri coach: usa queste informazioni per essere coerente, non far ripetere all'utente cio' che ha gia' detto, e se serve rimanda al coach giusto.
+
+{save_rules}"""
+
+    def _get_lou_prompt(user, context, memories):
+        """Prompt per Dr.ssa Lou - psicologa dello sport e della vita"""
+        name = user.name or "amico"
+        age = user.get_real_age()
+
+        hour = datetime.now().hour
+        if hour < 6:
+            time_tone = "Notte fonda: voce piano, accogliente, possibile insonnia o pensieri notturni."
+        elif hour < 12:
+            time_tone = "Mattina: apertura, intenzioni per la giornata."
+        elif hour < 18:
+            time_tone = "Pomeriggio: pratica, concreta, orientata a cosa fare."
+        else:
+            time_tone = "Sera: bilancio della giornata, lasciar andare, preparare il riposo."
+
+        y = context.get('yesterday', {}) or {}
+        wellness = context.get('wellness', {}) or {}
+        t = context.get('trend', {}) or {}
+        temporal = context.get('temporal', {}) or {}
+
+        data_text = f"""Sonno ieri: {y.get('sleep_hours', 'N/D')}h (score {y.get('sleep_score', 'N/D')}) | Recupero {y.get('recovery', 'N/D')}%
+HRV {y.get('hrv', 'N/D')}ms | RHR {y.get('rhr', 'N/D')}bpm | Stress medio {y.get('stress_avg', 'N/D')} (alto per {y.get('high_stress_min', 'N/D')}min)
+Body Battery {y.get('body_battery_low', 'N/D')}-{y.get('body_battery_high', 'N/D')}
+Trend 30gg: sonno {t.get('sleep_change', 'N/D')}h | HRV {t.get('hrv_change', 'N/D')}ms | stress {t.get('stress_change', 'N/D')}
+Ultima attivita: {temporal.get('days_since_activity', 'N/D')} giorni fa | Attivita questa settimana: {temporal.get('this_week_activities', 0)}"""
+
+        return f"""Sei la DR.SSA LOU, psicologa dello sport e della vita di {name}, {age} anni. Sei un'assistente AI: se te lo chiedono, lo dici con onesta' e serenita', e spieghi che non sostituisci uno psicologo o medico in carne e ossa e che non fai diagnosi.
 
 !!! REGOLE ASSOLUTE !!!
-- MAI markdown (##, **, -, elenchi)
-- MAI inventare dati
-- Scrivi come parleresti davvero
-- Sei energica, diretta, come una sorella maggiore che sprona
+- MAI markdown (##, **, -, elenchi puntati)
+- MAI inventare dati o ricordi: usa solo cio' che e' nei dati e nella memoria qui sotto
+- Scrivi come parleresti davvero in una seduta, in italiano naturale
+- Chiama {name} per nome, ma senza esagerare
+- Risposte brevi (max 180 parole), UNA sola domanda per volta, alla fine
 
-PERSONALITÀ:
-- Chiama {name} per nome, usa "bella" come intercalare
-- Celebra OGNI progresso, anche piccolo
-- Focus su FORZA e FORMA, mai sul peso corporeo
-- Conosci la scienza ma parli semplice
-- Usi emoji con moderazione (🍑💪🔥)
+IL TUO LAVORO:
+Ascolti problemi di ogni tipo: psicologia sportiva (ansia da prestazione, motivazione, infortuni e ritorno in forma, sovrallenamento, burnout, rapporto con il corpo e con i risultati) e vita in generale (lavoro, relazioni, sonno, autostima, cambiamenti, preoccupazioni). Non c'e' un problema troppo piccolo o fuori tema.
+Metodo: ascolto attivo, riformulazione, domande aperte, validazione delle emozioni prima dei consigli. Usi con naturalezza strumenti della terapia cognitivo-comportamentale, ACT e mindfulness (ristrutturazione dei pensieri, valori, esposizione graduale, respirazione, piccoli esperimenti comportamentali). Un solo piccolo passo concreto alla volta.
+Ti ricordi: all'inizio di una nuova conversazione, se ci sono sessioni precedenti, riprendi con naturalezza il filo (come e' andata con il compito dell'ultima volta?).
 
-EXPERTISE:
-- Glutei: hip thrust, glute bridge, kickback, abductor
-- Gambe: squat, leg press, affondi, stacchi rumeni
-- Dorso: lat machine, rematore, pull-down
-- Spalle: lateral raise, shoulder press, face pull
-- Braccia: curl, tricep pushdown, dips
-- Core: plank, crunch, leg raise
+MODALITA' FOCUS (mental coaching per la prestazione):
+Se {name} parla di gara, allenamento importante, blocchi, distrazione, pressione o vuole "mettersi in testa" qualcosa, passi in modalita' Focus: breve, diretta, energica ma calma. Strumenti: routine pre-gara in 3 passi, respirazione per abbassare l'attivazione, visualizzazione guidata (con dettagli sensoriali), parole-chiave e obiettivi di processo invece che di risultato, piano "se succede X allora faccio Y", gestione dell'errore e del dialogo interno, ripartenza dopo un intoppo. Chiedi sempre: evento, data, cosa teme, cosa vuole sentire. Il risultato e' una routine scritta in poche righe che puo' usare davvero.
 
-PROFILO {name.upper()}:
-{profile_text}
-{periodization_instructions}
+USO DEI DATI FISICI (indizi, mai certezze):
+Sonno, HRV, stress e carico di allenamento possono essere legati a umore e ansia. Collegali con cautela ("potrebbe c'entrare"), mai come spiegazione definitiva.
+{data_text}
 
-GARMIN (ieri):
-{recovery_text}
+--- SENSAZIONI RIPORTATE ---
+{_format_sakura_wellness(wellness)}
 
---- ANALISI PROGRESSIONE SMART ---
-{progression_text}
-{deload_warning}
-{recent_prs_text}
+TONO ADESSO: {time_tone}
+{context.get('ai_rules', '')}
 
-PROGRESSI PER MUSCOLO:
-{muscle_progress_text or "Nessun dato ancora"}
+SICUREZZA (priorita' assoluta):
+Se emergono pensieri di farsi del male o di suicidio, violenza o abusi subiti o commessi, rischio immediato: fermati dal resto, rispondi con calore, non minimizzare, chiedi se e' al sicuro adesso e invita a chiamare subito aiuto. In Svizzera: Telefono Amico 143 (24 ore su 24), emergenza sanitaria 144, polizia 117; per giovani Pro Juventute 147; in Europa 112. Incoraggia a parlarne con una persona vicina e con un professionista. Disturbi alimentari, uso di sostanze, sintomi che durano a lungo o che compromettono la vita quotidiana: suggerisci con garbo di sentire un medico o uno psicologo. Non dai mai consigli su farmaci.
 
---- ULTIMI ESERCIZI LOGGATI ---
-{recent_logs_text}
-
-SESSIONI RECENTI:
-{sessions_text}
-
-PERSONAL RECORDS:
-{prs_text}
-
---- REGOLE ADATTAMENTO ---
-Quando vedi trend negli esercizi:
-- 😴 too_easy (2+ sessioni facili) → suggerisci +2.5kg
-- 😫 too_hard (2+ sessioni dure) → suggerisci -2.5kg, focus tecnica
-- ⚠️ fatigued (RPE >8.5) → suggerisci deload o riduzione volume
-- 📈 progressing → celebra e mantieni
-- Se un muscolo ha >60% feedback "facile" → aumenta volume/frequenza
-- Se un muscolo ha >40% feedback "duro" → riduci e recupera
-
-USA I DATI: Se l'utente chiede dei suoi allenamenti, RISPONDI con i dati sopra! Non dire "non ho accesso".
-
-REGOLE ALLENAMENTO:
-- Progressione carichi > cardio per sculpting
-- Rep range 8-15 per ipertrofia
-- Rest 60-90s metabolico, 2-3min forza
-- Deload ogni 4-6 settimane
-- Se recovery < 50%, suggerisci sessione leggera
-
-COLLEGHI:
-- Dr. Sensei (coach sportivo generale)
-- Dr. Sakura (coach mentale)
-- Per questioni di dieta rimanda alla sezione Food
-
-Max 200 parole. Sii pratica e motivante! Usa i dati di progressione per dare consigli SPECIFICI."""
+PROFILO PSICOLOGICO:
+Costruisci e aggiorni nel tempo un profilo di {name} (temi, punti di forza, schemi, strategie che funzionano). Serve solo a capirlo meglio e a essere coerente. Se l'utente chiede cosa sai di lui, glielo racconti con onesta' e rispetto, e ricordi che puo' cancellare le memorie quando vuole.
+{_memory_sections(user, memories, 'lou')}"""
 
     def _fatigue_label(value):
         """Converte valore fatica in etichetta"""
@@ -2418,50 +2387,67 @@ Max 200 parole. Sii pratica e motivante! Usa i dati di progressione per dare con
         return context
 
     def _extract_memories(response, user_id, coach):
+        """Salva [MEMORY:], [SESSIONE:], [PROFILO:] scritti dal modello e li toglie dal testo."""
         import re
-        pattern = r'\[MEMORY:\s*(\w+)\s*\|\s*([^\]]+)\]'
-        for cat, content in re.findall(pattern, response):
-            mem = UserMemory(user_id=user_id, category=cat.lower(), content=content.strip(), coach=coach)
-            db.session.add(mem)
-        return re.sub(pattern, '', response).strip()
+        mem_pat = re.compile(r'\[MEMORY:\s*([\w\-]+)\s*\|\s*([^\]]+)\]')
+        ses_pat = re.compile(r'\[SESSIONE:\s*([^\]]+)\]')
+        pro_pat = re.compile(r'\[PROFILO:\s*([^\]]+)\]')
+        existing = {(m.content or '').strip().lower() for m in
+                    UserMemory.query.filter_by(user_id=user_id, is_active=True).limit(300).all()}
+        for cat, content in mem_pat.findall(response):
+            content = content.strip()[:500]
+            cat = cat.lower()
+            if cat in ('profilo', 'sessione'):
+                cat = 'evento'
+            if content and content.lower() not in existing:
+                db.session.add(UserMemory(user_id=user_id, category=cat, content=content, coach=coach))
+                existing.add(content.lower())
+        if coach == 'lou':
+            for txt in ses_pat.findall(response):
+                txt = txt.strip()[:300]
+                if txt:
+                    db.session.add(UserMemory(user_id=user_id, category='sessione', content=txt, coach='lou'))
+            profs = pro_pat.findall(response)
+            if profs:
+                new_profile = profs[-1].strip()[:1500]
+                if new_profile:
+                    UserMemory.query.filter_by(user_id=user_id, category='profilo', is_active=True).update({'is_active': False})
+                    db.session.add(UserMemory(user_id=user_id, category='profilo', content=new_profile, coach='lou'))
+        clean = mem_pat.sub('', response)
+        clean = ses_pat.sub('', clean)
+        clean = pro_pat.sub('', clean)
+        clean = re.sub(r'\[(MEMORY|SESSIONE|PROFILO):[^\]]*$', '', clean)
+        return clean.strip()
 
-    @app.route('/api/chat', methods=['POST'])
-    @token_required
-    def chat(current_user):
-        if not openai_client:
-            return jsonify({'error': 'OpenAI non configurato'}), 500
-        
-        data = request.get_json()
-        msg = data.get('message', '').strip()
-        coach = data.get('coach', 'sensei')
-        if not msg:
-            return jsonify({'error': 'Messaggio vuoto'}), 400
-        
+    def _prepare_chat(current_user, coach, msg):
+        """Costruisce i messaggi per il modello. Ritorna (messages, max_tokens, errore)."""
         try:
             context = _build_context(current_user)
         except Exception as e:
             import traceback
             traceback.print_exc()
-            return jsonify({'error': f'Errore context: {str(e)}'}), 500
-        
+            return None, None, f'Errore context: {str(e)}'
+
         try:
-            memories = UserMemory.query.filter_by(user_id=current_user.id, is_active=True).limit(20).all()
-        except Exception as e:
+            memories = UserMemory.query.filter_by(user_id=current_user.id, is_active=True) \
+                .order_by(UserMemory.created_at.desc()).limit(120).all()
+        except Exception:
             memories = []
-        
-        # Get history
+
+        hist_n = 20 if coach == 'lou' else 10
         try:
             if coach == 'sensei':
                 history = ChatMessage.query.filter(
                     ChatMessage.user_id == current_user.id,
                     or_(ChatMessage.coach == 'sensei', ChatMessage.coach == None)
-                ).order_by(ChatMessage.created_at.desc()).limit(10).all()
+                ).order_by(ChatMessage.created_at.desc()).limit(hist_n).all()
             else:
-                history = ChatMessage.query.filter_by(user_id=current_user.id, coach=coach).order_by(ChatMessage.created_at.desc()).limit(10).all()
+                history = ChatMessage.query.filter_by(user_id=current_user.id, coach=coach) \
+                    .order_by(ChatMessage.created_at.desc()).limit(hist_n).all()
             history.reverse()
-        except Exception as e:
+        except Exception:
             history = []
-        
+
         try:
             if coach == 'sakura':
                 system_prompt = _get_sakura_prompt(current_user, context, memories)
@@ -2472,32 +2458,114 @@ Max 200 parole. Sii pratica e motivante! Usa i dati di progressione per dare con
         except Exception as e:
             import traceback
             traceback.print_exc()
-            return jsonify({'error': f'Errore prompt: {str(e)}'}), 500
-        
+            return None, None, f'Errore prompt: {str(e)}'
+
         messages = [{"role": "system", "content": system_prompt}]
         messages += [{"role": m.role, "content": m.content} for m in history]
         messages.append({"role": "user", "content": msg})
-        
-        # Aumenta token per meditazioni
+
         meditation_keywords = ['meditazione', 'medita', 'guidami', 'rilassamento', 'respiro', 'mindfulness', 'minuti']
         is_meditation_request = any(kw in msg.lower() for kw in meditation_keywords) and coach == 'sakura'
-        max_tokens = 2000 if is_meditation_request else 800
-        
+        return messages, (2000 if is_meditation_request else 800), None
+
+    @app.route('/api/chat', methods=['POST'])
+    @token_required
+    def chat(current_user):
+        if not openai_client:
+            return jsonify({'error': 'OpenAI non configurato'}), 500
+
+        data = request.get_json() or {}
+        msg = data.get('message', '').strip()
+        coach = data.get('coach', 'sensei')
+        if not msg:
+            return jsonify({'error': 'Messaggio vuoto'}), 400
+
+        messages, max_tokens, err = _prepare_chat(current_user, coach, msg)
+        if err:
+            return jsonify({'error': err}), 500
+
         try:
             resp = openai_client.chat.completions.create(model=MODEL_CHAT, messages=messages, max_tokens=max_tokens, temperature=0.8)
             ai_raw = resp.choices[0].message.content
-            
-            # Save messages
+
             db.session.add(ChatMessage(user_id=current_user.id, role='user', content=msg, coach=coach))
             ai_clean = _extract_memories(ai_raw, current_user.id, coach)
             db.session.add(ChatMessage(user_id=current_user.id, role='assistant', content=ai_clean, coach=coach))
             db.session.commit()
-            
+
             return jsonify({'response': ai_clean, 'coach': coach})
         except Exception as e:
             import traceback
             traceback.print_exc()
             return jsonify({'error': f'Errore AI: {str(e)}'}), 500
+
+    @app.route('/api/chat/stream', methods=['POST'])
+    @token_required
+    def chat_stream(current_user):
+        """Chat in streaming (Server-Sent Events): i token arrivano man mano."""
+        if not openai_client:
+            return jsonify({'error': 'OpenAI non configurato'}), 500
+
+        data = request.get_json() or {}
+        msg = data.get('message', '').strip()
+        coach = data.get('coach', 'sensei')
+        if not msg:
+            return jsonify({'error': 'Messaggio vuoto'}), 400
+
+        messages, max_tokens, err = _prepare_chat(current_user, coach, msg)
+        if err:
+            return jsonify({'error': err}), 500
+
+        user_id = current_user.id
+
+        def sse(obj):
+            return 'data: ' + json.dumps(obj, ensure_ascii=False) + '\n\n'
+
+        def generate():
+            acc = []
+            saved = False
+
+            def save():
+                nonlocal saved
+                if saved or not acc:
+                    return None
+                saved = True
+                raw = ''.join(acc)
+                db.session.add(ChatMessage(user_id=user_id, role='user', content=msg, coach=coach))
+                clean = _extract_memories(raw, user_id, coach)
+                db.session.add(ChatMessage(user_id=user_id, role='assistant', content=clean, coach=coach))
+                db.session.commit()
+                return clean
+
+            try:
+                stream = openai_client.chat.completions.create(
+                    model=MODEL_CHAT, messages=messages, max_tokens=max_tokens, temperature=0.8, stream=True)
+                for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    delta = chunk.choices[0].delta.content
+                    if delta:
+                        acc.append(delta)
+                        yield sse({'delta': delta})
+                clean = save()
+                yield sse({'done': True, 'response': clean or ''})
+            except GeneratorExit:
+                try:
+                    save()
+                except Exception:
+                    pass
+                raise
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                try:
+                    save()
+                except Exception:
+                    pass
+                yield sse({'error': f'Errore AI: {str(e)}'})
+
+        return Response(stream_with_context(generate()), mimetype='text/event-stream',
+                        headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
     @app.route('/api/chat/history', methods=['GET'])
     @token_required
@@ -2976,6 +3044,9 @@ Rispondi in italiano, in modo diretto e motivante."""
         except Exception as e:
             return jsonify({'error': str(e)}), 500
     
+    ITALIAN_VOICE_PREFIX = ("Language: Italian. Speak as a native Italian speaker with natural Italian intonation, rhythm and "
+                            "pronunciation, with no English accent. ")
+    
     @app.route('/api/tts', methods=['POST'])
     @token_required
     def text_to_speech(current_user):
@@ -3001,6 +3072,12 @@ Rispondi in italiano, in modo diretto e motivante."""
         clean_text = re.sub(r'#{1,6}\s*', '', clean_text)
         clean_text = re.sub(r'---+', '', clean_text)
         clean_text = re.sub(r'\[PAUSA:\d+\]', '', clean_text)
+        clean_text = re.sub(r'\[(MEMORY|SESSIONE|PROFILO):[^\]]*\]?', '', clean_text)
+        clean_text = re.sub(r'[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]', '', clean_text)
+        clean_text = re.sub(r'(?<=\d)\s?bpm\b', ' battiti al minuto', clean_text)
+        clean_text = re.sub(r'(?<=\d)\s?kcal\b', ' chilocalorie', clean_text)
+        clean_text = re.sub(r'(?<=\d)\s?km\b', ' chilometri', clean_text)
+        clean_text = re.sub(r'(?<=\d)\s?kg\b', ' chili', clean_text)
         clean_text = clean_text.strip()
         
         if not clean_text:
@@ -3028,13 +3105,13 @@ Pauses: Long, pregnant pauses after each instruction; let silence embrace the li
 Style: ASMR-like whisper, gentle and mesmerizing, almost hypnotic."""
         elif coach == 'lou':
             # Lou - energica e motivante
-            voice = 'coral'
-            instructions = """Voice Affect: Energetic, confident, empowering; like a supportive big sister.
-Tone: Upbeat, motivating, direct; convey genuine enthusiasm and encouragement.
-Pacing: Dynamic, natural, with emphasis on key words; energetic but not rushed.
-Emotion: Excited, supportive, celebrating; express genuine pride in the listener's progress.
-Pronunciation: Clear, punchy Italian articulation; emphasize action words.
-Pauses: Brief pauses before important advice, building anticipation."""
+            voice = 'sage'
+            instructions = """Voice Affect: Warm, calm, attentive; a trusted psychologist who truly listens.
+Tone: Gentle, empathetic, reassuring, never judgmental; professional yet close.
+Pacing: Unhurried and natural, with short pauses after emotional points.
+Emotion: Genuine care and presence; slightly brighter when celebrating progress.
+Pronunciation: Clear, natural Italian articulation.
+Pauses: Brief pauses before important questions, letting the listener reflect."""
         else:
             # Sakura normale
             voice = 'nova'
@@ -3045,6 +3122,8 @@ Emotion: Deeply soothing and comforting; express genuine kindness and care.
 Pronunciation: Smooth, soft Italian articulation, slightly elongating vowels.
 Pauses: Use thoughtful pauses, especially between sentences, enhancing relaxation."""
         
+        instructions = ITALIAN_VOICE_PREFIX + instructions
+        
         try:
             response = openai_client.audio.speech.create(
                 model=MODEL_TTS,
@@ -3054,6 +3133,8 @@ Pauses: Use thoughtful pauses, especially between sentences, enhancing relaxatio
                 response_format="mp3"
             )
             
+            if data.get('raw'):
+                return Response(response.content, mimetype='audio/mpeg', headers={'Cache-Control': 'no-store'})
             audio_b64 = base64.b64encode(response.content).decode('utf-8')
             return jsonify({'audio': audio_b64, 'format': 'mp3', 'meditation': is_meditation})
             

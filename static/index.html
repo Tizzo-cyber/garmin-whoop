@@ -883,18 +883,24 @@
             
             const chatRef = useRef(null);
             const recognitionRef = useRef(null);
-            
+            const audioElRef = useRef(null);
+            const legacyAudioRef = useRef(null);
+            const speechRef = useRef({ gen: 0, queue: [], running: false });
+            const [voiceReply, setVoiceReply] = useState(() => localStorage.getItem('voiceReply') === '1');
+            const [showMemory, setShowMemory] = useState(false);
+            const [memories, setMemories] = useState([]);
+
             const isSakura = coach === 'sakura';
             const isLou = coach === 'lou';
             const accent = isLou ? 'var(--accent-lou)' : (isSakura ? 'var(--accent-pink)' : 'var(--accent-green)');
-            const coachName = isLou ? 'Lou' : (isSakura ? 'Dr. Sakura' : 'Dr. Sensei');
-            const coachEmoji = isLou ? '🏋️‍♀️' : (isSakura ? '🌸' : '🥋');
-            const coachDesc = isLou ? 'Sculpting & Gym' : (isSakura ? 'Mente & Benessere' : 'Sport & Performance');
+            const coachName = isLou ? 'Dr.ssa Lou' : (isSakura ? 'Dr. Sakura' : 'Dr. Sensei');
+            const coachEmoji = isLou ? '🧠' : (isSakura ? '🌸' : '🥋');
+            const coachDesc = isLou ? 'Psicologa · Focus & Vita' : (isSakura ? 'Mente & Benessere' : 'Sport & Performance');
             
             useEffect(() => { if (initialMessage) { setPendingInitialMessage(initialMessage); onMessageSent?.(); } }, [initialMessage]);
             useEffect(() => { setMessages([]); setReady(false); loadHistory(); }, [coach]);
             useEffect(() => { if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight; }, [messages, loading]);
-            useEffect(() => { if (voiceInputPending && input.trim()) { setVoiceInputPending(false); send(); } else if (voiceInputPending) setVoiceInputPending(false); }, [voiceInputPending, input]);
+            useEffect(() => { if (voiceInputPending && input.trim()) { setVoiceInputPending(false); send(null, true); } else if (voiceInputPending) setVoiceInputPending(false); }, [voiceInputPending, input]);
             
             const loadHistory = async () => {
                 try {
@@ -904,20 +910,153 @@
                 setReady(true);
             };
             
-            const send = async (customMessage = null) => {
+            const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+
+            // Sblocca l'audio su iOS/Android: va chiamato dentro un tocco dell'utente
+            const unlockAudio = () => {
+                if (!audioElRef.current) audioElRef.current = new Audio();
+                try { audioElRef.current.src = SILENT_WAV; audioElRef.current.play().catch(() => {}); } catch {}
+            };
+
+            const stopSpeech = () => {
+                const sp = speechRef.current;
+                sp.gen += 1; sp.queue = []; sp.running = false;
+                try { audioElRef.current && audioElRef.current.pause(); } catch {}
+                try { legacyAudioRef.current && legacyAudioRef.current.pause(); } catch {}
+                setPlayingAudio(false);
+            };
+
+            const fetchTts = (t) => fetch(`${API}/api/tts`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                body: JSON.stringify({ text: t, coach, raw: true })
+            }).then(r => r.ok ? r.blob() : null).catch(() => null);
+
+            const playBlob = (blob) => new Promise(resolve => {
+                const el = audioElRef.current || (audioElRef.current = new Audio());
+                const url = URL.createObjectURL(blob);
+                const done = () => { URL.revokeObjectURL(url); resolve(); };
+                el.onended = done; el.onerror = done;
+                el.src = url;
+                el.play().catch(done);
+            });
+
+            const pumpSpeech = async () => {
+                const sp = speechRef.current;
+                if (sp.running) return;
+                sp.running = true; setPlayingAudio(true);
+                const myGen = sp.gen;
+                while (sp.queue.length && sp.gen === myGen) {
+                    const blob = await sp.queue.shift();
+                    if (sp.gen !== myGen) return;
+                    if (blob) await playBlob(blob);
+                }
+                if (sp.gen === myGen) { sp.running = false; setPlayingAudio(false); }
+            };
+
+            // Mette in coda una frase: la richiesta audio parte subito, la riproduzione segue l'ordine
+            const enqueueSpeech = (sentence) => { speechRef.current.queue.push(fetchTts(sentence)); pumpSpeech(); };
+
+            // Estrae le frasi complete dal testo che arriva e le fa parlare subito
+            const feedSpeech = (state, text, final) => {
+                const plain = text.replace(/\[PAUSA:\d+\]/g, '');
+                let rest = plain.slice(state.spoken);
+                while (true) {
+                    const minLen = state.first ? 18 : 40;
+                    const re = /[.!?…]+["”')]*(\s+|$)|\n+/g;
+                    let m, cut = -1;
+                    while ((m = re.exec(rest))) {
+                        if (!final && !/\s$/.test(m[0])) break;
+                        const end = m.index + m[0].length;
+                        if (end >= minLen) { cut = end; break; }
+                    }
+                    if (cut < 0) break;
+                    const sentence = rest.slice(0, cut).trim();
+                    rest = rest.slice(cut); state.spoken += cut; state.first = false;
+                    if (sentence) enqueueSpeech(sentence);
+                }
+                if (final) { const tail = rest.trim(); if (tail) enqueueSpeech(tail); state.spoken = plain.length; }
+            };
+
+            // Nasconde i marcatori di memoria mentre il testo scorre
+            const visibleText = (t) => t.replace(/\[(MEMORY|SESSIONE|PROFILO):[^\]]*\]/g, '').replace(/\[[A-Z]*[^\]]*$/, '').trimStart();
+
+            const toggleVoiceReply = () => {
+                unlockAudio();
+                const next = !voiceReply;
+                setVoiceReply(next); localStorage.setItem('voiceReply', next ? '1' : '0');
+                if (!next) stopSpeech();
+            };
+
+            const loadMemories = async () => {
+                try {
+                    const res = await fetch(`${API}/api/chat/memories`, { headers: { 'Authorization': `Bearer ${token}` } });
+                    if (res.ok) setMemories(await res.json());
+                } catch {}
+            };
+            const deleteMemory = async (id) => {
+                try { await fetch(`${API}/api/chat/memories/${id}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } }); } catch {}
+                setMemories(prev => prev.filter(m => m.id !== id));
+            };
+
+            const send = async (customMessage = null, viaVoice = false) => {
                 const text = customMessage || input.trim();
                 if (!text || loading) return;
                 setInput('');
-                setMessages(prev => [...prev, { role: 'user', content: text }]);
+                unlockAudio(); stopSpeech();
+                setMessages(prev => [...prev, { role: 'user', content: text }, { role: 'assistant', content: '', streaming: true }]);
                 setLoading(true);
+                const speak = voiceReply || viaVoice;
+                const isMed = coach === 'sakura' && /medit|guidami|rilassa|respiro|mindfulness|minuti/i.test(text);
+                const state = { spoken: 0, first: true };
+                const setLast = (content, extra = {}) => setMessages(prev => { const c = [...prev]; c[c.length - 1] = { role: 'assistant', content, ...extra }; return c; });
+                const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` };
+                let acc = '';
                 try {
-                    const res = await fetch(`${API}/api/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` }, body: JSON.stringify({ message: text, coach }) });
-                    const data = await res.json();
-                    setMessages(prev => [...prev, { role: 'assistant', content: data.response || data.error || 'Errore' }]);
-                } catch { setMessages(prev => [...prev, { role: 'assistant', content: 'Errore di connessione' }]); }
+                    const res = await fetch(`${API}/api/chat/stream`, { method: 'POST', headers, body: JSON.stringify({ message: text, coach }) });
+                    if (!res.ok || !res.body) throw new Error('stream-unavailable');
+                    const reader = res.body.getReader(); const dec = new TextDecoder();
+                    let buf = '', finalText = null;
+                    while (true) {
+                        const { value, done } = await reader.read();
+                        if (done) break;
+                        buf += dec.decode(value, { stream: true });
+                        let idx;
+                        while ((idx = buf.indexOf('\n\n')) >= 0) {
+                            const line = buf.slice(0, idx); buf = buf.slice(idx + 2);
+                            if (!line.startsWith('data: ')) continue;
+                            const ev = JSON.parse(line.slice(6));
+                            if (ev.error) throw new Error(ev.error);
+                            if (ev.delta) {
+                                acc += ev.delta;
+                                const vis = visibleText(acc);
+                                setLast(vis, { streaming: true });
+                                if (speak && !isMed) feedSpeech(state, vis, false);
+                            }
+                            if (ev.done) finalText = ev.response;
+                        }
+                    }
+                    const finalMsg = (finalText != null && finalText !== '') ? finalText : visibleText(acc);
+                    setLast(finalMsg || 'Errore');
+                    if (speak && finalMsg) {
+                        if (isMed || /\[PAUSA:/.test(acc)) playAudio(acc.replace(/\[(MEMORY|SESSIONE|PROFILO):[^\]]*\]/g, ''));
+                        else feedSpeech(state, finalMsg, true);
+                    }
+                } catch (e) {
+                    if (acc) { setLast(visibleText(acc)); }
+                    else {
+                        // Se lo streaming non funziona, torno alla chat normale
+                        try {
+                            const res = await fetch(`${API}/api/chat`, { method: 'POST', headers, body: JSON.stringify({ message: text, coach }) });
+                            const data = await res.json();
+                            const reply = data.response || data.error || 'Errore';
+                            setLast(reply);
+                            if (speak && data.response) playAudio(reply);
+                        } catch { setLast('Errore di connessione'); }
+                    }
+                }
                 setLoading(false);
             };
-            
+
             useEffect(() => { if (pendingInitialMessage && ready && !loading) { send(pendingInitialMessage); setPendingInitialMessage(null); } }, [pendingInitialMessage, ready, loading]);
             
             const toggleRecording = () => {
@@ -936,6 +1075,7 @@
             const playAudio = async (text) => {
                 if (playingAudio) return;
                 setPlayingAudio(true);
+                const myGen = speechRef.current.gen;
                 
                 // Rileva se è una meditazione (contiene pause)
                 const isMeditation = /\[PAUSA:\d+\]/.test(text);
@@ -972,7 +1112,7 @@
                         });
                         const data = await res.json();
                         if (data.audio) {
-                            const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
+                            const audio = new Audio(`data:audio/mp3;base64,${data.audio}`); legacyAudioRef.current = audio;
                             audio.onended = () => setPlayingAudio(false);
                             audio.play();
                         } else setPlayingAudio(false);
@@ -981,7 +1121,7 @@
                     
                     // Riproduci segmenti con pause (modalità meditazione)
                     const playSegment = async (index) => {
-                        if (index >= segments.length) {
+                        if (index >= segments.length || myGen !== speechRef.current.gen) {
                             setPlayingAudio(false);
                             return;
                         }
@@ -1003,7 +1143,7 @@
                             });
                             const data = await res.json();
                             if (data.audio) {
-                                const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
+                                const audio = new Audio(`data:audio/mp3;base64,${data.audio}`); legacyAudioRef.current = audio;
                                 audio.onended = () => playSegment(index + 1);
                                 audio.play();
                             } else {
@@ -1024,14 +1164,17 @@
                     <div className="flex-shrink-0 px-4 py-3 border-b border-[var(--border)]">
                         <div className="flex items-center gap-3">
                             {isLou ? (
-                                <img src="/static/lou.jpg" alt="Lou" className="w-10 h-10 rounded-full object-cover" />
+                                <img src="/lou.jpg" alt="Lou" className="w-10 h-10 rounded-full object-cover" />
                             ) : (
                                 <div className="w-10 h-10 rounded-full flex items-center justify-center text-2xl" style={{ background: isSakura ? 'var(--accent-pink-dim)' : 'var(--accent-green-dim)' }}>{coachEmoji}</div>
                             )}
-                            <div>
+                            <div className="flex-1 min-w-0">
                                 <h2 className="font-bold" style={{ color: accent }}>{coachName}</h2>
                                 <p className="text-xs text-[var(--text-muted)]">{coachDesc}</p>
                             </div>
+                            {playingAudio && <button onClick={stopSpeech} className="px-3 h-9 rounded-full text-xs font-semibold glass-solid">⏹ Stop</button>}
+                            <button onClick={toggleVoiceReply} title="Risposte parlate" className={`w-9 h-9 rounded-full flex items-center justify-center text-base ${voiceReply ? 'bg-[var(--accent-green-dim)]' : 'glass-solid opacity-60'}`}>{voiceReply ? '🔊' : '🔇'}</button>
+                            <button onClick={() => { setShowMemory(true); loadMemories(); }} title="Memoria dei coach" className="w-9 h-9 rounded-full flex items-center justify-center text-base glass-solid">🧠</button>
                         </div>
                     </div>
                     
@@ -1040,12 +1183,19 @@
                             <div className="h-full flex items-center justify-center">
                                 <div className="text-center max-w-xs">
                                     {isLou ? (
-                                        <img src="/static/lou.jpg" alt="Lou" className="w-20 h-20 rounded-full object-cover mx-auto mb-3" />
+                                        <img src="/lou.jpg" alt="Lou" className="w-20 h-20 rounded-full object-cover mx-auto mb-3" />
                                     ) : (
                                         <span className="text-5xl block mb-3">{coachEmoji}</span>
                                     )}
                                     <h3 className="text-lg font-bold mb-2" style={{ color: accent }}>{coachName}</h3>
-                                    <p className="text-[var(--text-muted)] text-sm">{isLou ? 'Ciao bella! Pronta a scolpire quel fisico?' : (isSakura ? 'Ciao! Parliamo di mente, stress e benessere.' : 'Ciao! Il tuo coach per performance e longevità.')}</p>
+                                    {isLou && (
+                                        <div className="flex flex-wrap gap-2 justify-center mb-3">
+                                            {['Ho bisogno di parlare', 'Focus per una gara', 'Come sto mentalmente?'].map(t => (
+                                                <button key={t} onClick={() => send(t)} className="px-3 py-1.5 rounded-full text-xs glass-solid" style={{ color: accent }}>{t}</button>
+                                            ))}
+                                        </div>
+                                    )}
+                                    <p className="text-[var(--text-muted)] text-sm">{isLou ? 'Sono qui per ascoltarti: sport, lavoro, relazioni, quello che hai in testa. Ricordo le nostre sessioni.' : (isSakura ? 'Ciao! Parliamo di mente, stress e benessere.' : 'Ciao! Il tuo coach per performance e longevità.')}</p>
                                 </div>
                             </div>
                         ) : (
@@ -1057,32 +1207,29 @@
                                                 <div className="flex items-center justify-between gap-2 mb-2 pb-2 border-b border-[var(--border)]">
                                                     <div className="flex items-center gap-2">
                                                         {isLou ? (
-                                                            <img src="/static/lou.jpg" alt="Lou" className="w-6 h-6 rounded-full object-cover" />
+                                                            <img src="/lou.jpg" alt="Lou" className="w-6 h-6 rounded-full object-cover" />
                                                         ) : (
                                                             <span className="text-lg">{coachEmoji}</span>
                                                         )}
                                                         <span className="font-semibold text-sm" style={{ color: accent }}>{coachName}</span>
                                                     </div>
-                                                    <button onClick={() => playAudio(m.content)} disabled={playingAudio} className="w-7 h-7 flex items-center justify-center rounded-full text-sm hover:bg-[var(--bg-elevated)]">
-                                                        {playingAudio ? '🔉' : '🔊'}
+                                                    <button onClick={() => playingAudio ? stopSpeech() : (unlockAudio(), playAudio(m.content))} className="w-7 h-7 flex items-center justify-center rounded-full text-sm hover:bg-[var(--bg-elevated)]">
+                                                        {playingAudio ? '⏹' : '🔊'}
                                                     </button>
                                                 </div>
                                             )}
-                                            <div className="whitespace-pre-wrap text-[var(--text-secondary)]">{m.content}</div>
+                                            {m.streaming && !m.content ? (
+                                                <div className="flex gap-2 py-1">
+                                                    <div className="typing-dot" style={{ background: accent }} />
+                                                    <div className="typing-dot" style={{ background: accent }} />
+                                                    <div className="typing-dot" style={{ background: accent }} />
+                                                </div>
+                                            ) : (
+                                                <div className="whitespace-pre-wrap text-[var(--text-secondary)]">{m.content}</div>
+                                            )}
                                         </div>
                                     </div>
                                 ))}
-                                {loading && (
-                                    <div className="flex justify-start fade-in">
-                                        <div className={`chat-bubble chat-ai ${coach}`}>
-                                            <div className="flex gap-2 py-1">
-                                                <div className="typing-dot" style={{ background: accent }} />
-                                                <div className="typing-dot" style={{ background: accent }} />
-                                                <div className="typing-dot" style={{ background: accent }} />
-                                            </div>
-                                        </div>
-                                    </div>
-                                )}
                             </div>
                         )}
                     </div>
@@ -1097,6 +1244,29 @@
                             <button onClick={() => send()} disabled={loading || !input.trim()} className={`${isLou ? 'btn-lou' : (isSakura ? 'btn-pink' : 'btn-primary')} w-11 h-11 rounded-xl text-lg disabled:opacity-40 flex items-center justify-center`}>➤</button>
                         </div>
                     </div>
+                    {showMemory && (
+                        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3" onClick={() => setShowMemory(false)}>
+                            <div className="glass w-full max-w-lg max-h-[80vh] overflow-hidden flex flex-col rounded-2xl" onClick={e => e.stopPropagation()}>
+                                <div className="flex items-center justify-between p-4 border-b border-[var(--border)]">
+                                    <h3 className="font-bold">🧠 Cosa ricordano i coach</h3>
+                                    <button onClick={() => setShowMemory(false)} className="p-2">✕</button>
+                                </div>
+                                <div className="overflow-y-auto p-4 space-y-2">
+                                    <p className="text-xs text-[var(--text-muted)]">Sono note condivise fra Sensei, Sakura e Lou. Puoi cancellare quello che vuoi.</p>
+                                    {memories.length === 0 && <p className="text-sm text-[var(--text-secondary)]">Ancora niente in memoria.</p>}
+                                    {memories.map(m => (
+                                        <div key={m.id} className="flex items-start gap-2 p-3 rounded-xl bg-[var(--bg-elevated)]">
+                                            <div className="flex-1 text-sm">
+                                                <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)] mb-1">{m.category} · {m.coach || 'sensei'}</div>
+                                                <div className="text-[var(--text-secondary)] whitespace-pre-wrap">{m.content}</div>
+                                            </div>
+                                            <button onClick={() => deleteMemory(m.id)} className="text-xs px-2 py-1 rounded-lg glass-solid">Elimina</button>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    )}
                 </div>
             );
         };
@@ -1663,1084 +1833,6 @@
             );
         };
         
-        // ==================== LOU VIEW (Gym Tracking) ====================
-        
-        const LouView = () => {
-            const { token } = useApp();
-            const [activeTab, setActiveTab] = useState('today'); // today, program, stats, chat
-            const [profile, setProfile] = useState(null);
-            const [program, setProgram] = useState(null);
-            const [todayWorkout, setTodayWorkout] = useState(null);
-            const [stats, setStats] = useState(null);
-            const [loading, setLoading] = useState(true);
-            const [generating, setGenerating] = useState(false);
-            const [showSetup, setShowSetup] = useState(false);
-            const [setupData, setSetupData] = useState({
-                experience: 'beginner',
-                days_per_week: 3,
-                session_minutes: 60,
-                excluded_muscles: [],
-                priority_muscles: ['glutes', 'legs'],
-                primary_goal: 'toning',
-                // Cycle tracking (Dr. Stacy Sims)
-                track_cycle: false,
-                cycle_length: 28,
-                last_period_start: '',
-                // Periodization
-                periodization_type: 'simple',
-                // Favorite exercises
-                favorite_exercises: [],
-                // Custom exercises
-                custom_exercises: []
-            });
-            const [availableExercises, setAvailableExercises] = useState({});
-            const [showExercisePicker, setShowExercisePicker] = useState(false);
-            const [showAddCustom, setShowAddCustom] = useState(false);
-            const [newCustomExercise, setNewCustomExercise] = useState({ name: '', muscle: 'glutes' });
-            const [loggingExercise, setLoggingExercise] = useState(null);
-            const [logData, setLogData] = useState({ weight: '', reps: [], rpe: 7, feedback: 'perfect' });
-            const [showReschedule, setShowReschedule] = useState(false);
-            
-            // Lou Avatar
-            const louAvatar = "/static/lou.jpg";
-            
-            const muscleGroups = [
-                { id: 'glutes', label: '🍑 Glutei', color: '#ff6eb4' },
-                { id: 'legs', label: '🦵 Gambe', color: '#4da6ff' },
-                { id: 'back', label: '🔙 Dorso', color: '#00f593' },
-                { id: 'shoulders', label: '💪 Spalle', color: '#ff9f43' },
-                { id: 'arms', label: '💪 Braccia', color: '#a855f7' },
-                { id: 'abs', label: '🎯 Addominali', color: '#22d3ee' }
-            ];
-            
-            const dayNames = ['', 'Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'];
-            
-            const rescheduleWorkout = async (newDay, workoutDayId = null) => {
-                try {
-                    const dayId = workoutDayId || todayWorkout?.workout?.day_id;
-                    if (!dayId) return;
-                    
-                    const res = await fetch(`${API}/api/gym/reschedule`, {
-                        method: 'POST',
-                        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ workout_day_id: dayId, new_day: newDay })
-                    });
-                    if (res.ok) {
-                        setShowReschedule(false);
-                        loadData();
-                    }
-                } catch (err) { console.error(err); }
-            };
-            
-            const loadData = async () => {
-                try {
-                    const [profileRes, programRes, todayRes, statsRes, exercisesRes] = await Promise.all([
-                        fetch(`${API}/api/gym/profile`, { headers: { 'Authorization': `Bearer ${token}` } }),
-                        fetch(`${API}/api/gym/program`, { headers: { 'Authorization': `Bearer ${token}` } }),
-                        fetch(`${API}/api/gym/today`, { headers: { 'Authorization': `Bearer ${token}` } }),
-                        fetch(`${API}/api/gym/stats?days=30`, { headers: { 'Authorization': `Bearer ${token}` } }),
-                        fetch(`${API}/api/gym/exercises`, { headers: { 'Authorization': `Bearer ${token}` } })
-                    ]);
-                    
-                    if (profileRes.ok) {
-                        const data = await profileRes.json();
-                        setProfile(data);
-                        if (!data.setup_complete) setShowSetup(true);
-                        // Populate setupData with existing profile
-                        if (data.profile) {
-                            setSetupData(prev => ({
-                                ...prev,
-                                experience: data.profile.experience || 'beginner',
-                                days_per_week: data.profile.days_per_week || 3,
-                                session_minutes: data.profile.session_minutes || 60,
-                                excluded_muscles: data.profile.excluded_muscles || [],
-                                priority_muscles: data.profile.priority_muscles || ['glutes', 'legs'],
-                                primary_goal: data.profile.primary_goal || 'toning',
-                                track_cycle: data.profile.track_cycle || false,
-                                cycle_length: data.profile.cycle_length || 28,
-                                last_period_start: data.profile.last_period_start || '',
-                                periodization_type: data.profile.periodization_type || 'simple',
-                                favorite_exercises: data.profile.favorite_exercises || [],
-                                custom_exercises: data.profile.custom_exercises || []
-                            }));
-                        }
-                    }
-                    if (programRes.ok) setProgram((await programRes.json()).program);
-                    if (todayRes.ok) setTodayWorkout(await todayRes.json());
-                    if (statsRes.ok) setStats(await statsRes.json());
-                    if (exercisesRes.ok) {
-                        const exData = await exercisesRes.json();
-                        setAvailableExercises(exData.exercises || {});
-                        // Also load custom exercises if not already in setupData
-                        if (exData.custom_exercises && exData.custom_exercises.length > 0) {
-                            setSetupData(prev => ({
-                                ...prev,
-                                custom_exercises: exData.custom_exercises,
-                                favorite_exercises: prev.favorite_exercises.length > 0 ? prev.favorite_exercises : exData.favorites || []
-                            }));
-                        }
-                    }
-                } catch (e) { console.error(e); }
-                setLoading(false);
-            };
-            
-            useEffect(() => { loadData(); }, []);
-            
-            const saveProfile = async () => {
-                try {
-                    await fetch(`${API}/api/gym/profile`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                        body: JSON.stringify({ ...setupData, setup_complete: true })
-                    });
-                    setShowSetup(false);
-                    loadData();
-                } catch (e) { console.error(e); }
-            };
-            
-            const resetAllData = async () => {
-                if (!confirm('⚠️ Sei sicuro? Questo cancellerà TUTTI i tuoi dati:\n\n• Programma attuale\n• Storico esercizi\n• Progressi\n\nQuesta azione è irreversibile!')) return;
-                
-                try {
-                    const res = await fetch(`${API}/api/gym/reset`, {
-                        method: 'POST',
-                        headers: { 'Authorization': `Bearer ${token}` }
-                    });
-                    const data = await res.json();
-                    if (res.ok) {
-                        alert(data.message || 'Reset completato!');
-                        // Reset local state
-                        setSetupData({
-                            experience: 'beginner',
-                            days_per_week: 3,
-                            session_minutes: 60,
-                            excluded_muscles: [],
-                            priority_muscles: ['glutes', 'legs'],
-                            equipment: ['barbell', 'dumbbells', 'cables', 'machines'],
-                            primary_goal: 'toning',
-                            track_cycle: false,
-                            cycle_length: 28,
-                            last_period_start: '',
-                            periodization_type: 'simple',
-                            favorite_exercises: [],
-                            custom_exercises: []
-                        });
-                        setProgram(null);
-                        setTodayWorkout(null);
-                        setShowSetup(true);
-                        loadData();
-                    } else {
-                        alert(data.error || 'Errore nel reset');
-                    }
-                } catch (e) { 
-                    console.error(e); 
-                    alert('Errore: ' + e.message);
-                }
-            };
-            
-            const generateProgram = async () => {
-                setGenerating(true);
-                try {
-                    // Save profile first to ensure custom exercises are persisted
-                    await fetch(`${API}/api/gym/profile`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                        body: JSON.stringify({ 
-                            favorite_exercises: setupData.favorite_exercises,
-                            custom_exercises: setupData.custom_exercises
-                        })
-                    });
-                    
-                    const res = await fetch(`${API}/api/gym/generate-program`, {
-                        method: 'POST',
-                        headers: { 'Authorization': `Bearer ${token}` }
-                    });
-                    if (res.ok) {
-                        const data = await res.json();
-                        alert(data.message || 'Programma creato!');
-                        loadData();
-                    } else {
-                        const err = await res.json();
-                        alert(err.error || 'Errore');
-                    }
-                } catch (e) { alert('Errore: ' + e.message); }
-                setGenerating(false);
-            };
-            
-            const logExercise = async () => {
-                if (!loggingExercise) return;
-                try {
-                    const res = await fetch(`${API}/api/gym/log`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                        body: JSON.stringify({
-                            exercise_id: loggingExercise.id,
-                            exercise_name: loggingExercise.name,
-                            muscle_group: loggingExercise.muscle_group,
-                            weight: parseFloat(logData.weight) || 0,
-                            reps: logData.reps,
-                            rpe: logData.rpe,
-                            feedback: logData.feedback,
-                            // DUP tracking
-                            day_type: loggingExercise.day_type,
-                            target_reps: loggingExercise.reps_min,
-                            target_rpe: loggingExercise.rpe_target
-                        })
-                    });
-                    const data = await res.json();
-                    if (data.is_pr) alert(data.pr_message);
-                    setLoggingExercise(null);
-                    setLogData({ weight: '', reps: [], rpe: 7, feedback: 'perfect' });
-                    loadData();
-                } catch (e) { console.error(e); }
-            };
-            
-            const toggleMuscle = (muscleId, list, setter) => {
-                if (list.includes(muscleId)) {
-                    setter(list.filter(m => m !== muscleId));
-                } else {
-                    setter([...list, muscleId]);
-                }
-            };
-            
-            if (loading) return <Loading text="Caricamento Lou..." />;
-            
-            // Setup Modal
-            if (showSetup) {
-                return (
-                    <div className="h-full flex flex-col bg-gradient-lou">
-                        <div className="p-4 border-b border-[var(--border)]">
-                            <h1 className="text-xl font-bold text-[var(--accent-lou)]">🏋️‍♀️ Setup Lou</h1>
-                            <p className="text-sm text-[var(--text-muted)]">Configura il tuo profilo palestra</p>
-                        </div>
-                        <div className="flex-1 overflow-y-auto p-4" style={{ paddingBottom: 'calc(100px + var(--safe-bottom))' }}>
-                            <div className="max-w-lg mx-auto space-y-6">
-                                
-                                {/* Esperienza */}
-                                <div className="glass p-4 rounded-2xl">
-                                    <label className="text-sm font-medium mb-3 block">📊 Esperienza</label>
-                                    <div className="grid grid-cols-3 gap-2">
-                                        {['beginner', 'intermediate', 'advanced'].map(exp => (
-                                            <button key={exp} onClick={() => setSetupData({...setupData, experience: exp})}
-                                                className={`p-3 rounded-xl text-sm ${setupData.experience === exp ? 'bg-[var(--accent-lou)] text-white' : 'bg-[var(--bg-elevated)]'}`}>
-                                                {exp === 'beginner' ? '🌱 Inizio' : exp === 'intermediate' ? '💪 Intermedio' : '🔥 Avanzato'}
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-                                
-                                {/* Giorni */}
-                                <div className="glass p-4 rounded-2xl">
-                                    <label className="text-sm font-medium mb-3 block">📅 Giorni a settimana</label>
-                                    <div className="flex gap-2">
-                                        {[2, 3, 4, 5, 6].map(d => (
-                                            <button key={d} onClick={() => setSetupData({...setupData, days_per_week: d})}
-                                                className={`flex-1 p-3 rounded-xl text-lg font-bold ${setupData.days_per_week === d ? 'bg-[var(--accent-lou)] text-white' : 'bg-[var(--bg-elevated)]'}`}>
-                                                {d}
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-                                
-                                {/* Durata */}
-                                <div className="glass p-4 rounded-2xl">
-                                    <label className="text-sm font-medium mb-3 block">⏱️ Durata sessione</label>
-                                    <div className="grid grid-cols-3 gap-2">
-                                        {[45, 60, 90].map(min => (
-                                            <button key={min} onClick={() => setSetupData({...setupData, session_minutes: min})}
-                                                className={`p-3 rounded-xl ${setupData.session_minutes === min ? 'bg-[var(--accent-lou)] text-white' : 'bg-[var(--bg-elevated)]'}`}>
-                                                {min} min
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-                                
-                                {/* Muscoli prioritari */}
-                                <div className="glass p-4 rounded-2xl">
-                                    <label className="text-sm font-medium mb-3 block">🎯 Muscoli prioritari</label>
-                                    <div className="grid grid-cols-2 gap-2">
-                                        {muscleGroups.map(m => (
-                                            <button key={m.id} 
-                                                onClick={() => setSetupData({...setupData, priority_muscles: setupData.priority_muscles.includes(m.id) ? setupData.priority_muscles.filter(x => x !== m.id) : [...setupData.priority_muscles, m.id]})}
-                                                className={`p-3 rounded-xl text-sm flex items-center gap-2 ${setupData.priority_muscles.includes(m.id) ? 'ring-2 ring-[var(--accent-lou)]' : ''}`}
-                                                style={{ background: setupData.priority_muscles.includes(m.id) ? m.color + '30' : 'var(--bg-elevated)' }}>
-                                                <span>{m.label}</span>
-                                                {setupData.priority_muscles.includes(m.id) && <span>✓</span>}
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-                                
-                                {/* Muscoli da escludere */}
-                                <div className="glass p-4 rounded-2xl">
-                                    <label className="text-sm font-medium mb-3 block">🚫 Escludi (opzionale)</label>
-                                    <div className="grid grid-cols-3 gap-2">
-                                        {muscleGroups.map(m => (
-                                            <button key={m.id}
-                                                onClick={() => setSetupData({...setupData, excluded_muscles: setupData.excluded_muscles.includes(m.id) ? setupData.excluded_muscles.filter(x => x !== m.id) : [...setupData.excluded_muscles, m.id]})}
-                                                className={`p-2 rounded-lg text-xs ${setupData.excluded_muscles.includes(m.id) ? 'bg-red-500/30 ring-1 ring-red-500' : 'bg-[var(--bg-elevated)]'}`}>
-                                                {m.label.split(' ')[0]}
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-                                
-                                {/* Periodization Type */}
-                                <div className="glass p-4 rounded-2xl">
-                                    <label className="text-sm font-medium mb-3 block">📊 Periodizzazione</label>
-                                    <div className="space-y-2">
-                                        {[
-                                            { id: 'simple', label: '🎯 Semplice', desc: 'Solo feedback (+2.5kg/-2.5kg)' },
-                                            { id: 'dup', label: '⚡ DUP', desc: 'Forza/Ipertrofia/Metabolico ogni giorno' },
-                                            { id: 'weekly', label: '📈 Ondulata', desc: 'Ciclo 6 sett: Accumulo→Peak→Deload' }
-                                        ].map(p => (
-                                            <button key={p.id} onClick={() => setSetupData({...setupData, periodization_type: p.id})}
-                                                className={`w-full p-3 rounded-xl text-left ${setupData.periodization_type === p.id ? 'bg-[var(--accent-lou)] text-white' : 'bg-[var(--bg-elevated)]'}`}>
-                                                <div className="font-medium">{p.label}</div>
-                                                <div className={`text-xs ${setupData.periodization_type === p.id ? 'text-white/80' : 'text-[var(--text-muted)]'}`}>{p.desc}</div>
-                                            </button>
-                                        ))}
-                                    </div>
-                                    
-                                    {setupData.periodization_type === 'dup' && (
-                                        <div className="mt-3 p-3 bg-[var(--bg-elevated)] rounded-lg text-xs space-y-1">
-                                            <p className="font-medium">DUP = Daily Undulating Periodization</p>
-                                            <p>🔴 Giorno Forza: 4-6 rep, pesi pesanti</p>
-                                            <p>💪 Giorno Ipertrofia: 8-12 rep, pump</p>
-                                            <p>🔥 Giorno Metabolico: 15-20 rep, bruciore</p>
-                                        </div>
-                                    )}
-                                    
-                                    {setupData.periodization_type === 'weekly' && (
-                                        <div className="mt-3 p-3 bg-[var(--bg-elevated)] rounded-lg text-xs space-y-1">
-                                            <p className="font-medium">Ciclo 6 Settimane</p>
-                                            <p>🟢 Sett 1-2: Accumulo (volume alto)</p>
-                                            <p>🟡 Sett 3-4: Intensificazione (pesi su)</p>
-                                            <p>🔴 Sett 5: Peak (massimali)</p>
-                                            <p>⚪ Sett 6: Deload (recupero)</p>
-                                        </div>
-                                    )}
-                                </div>
-                                
-                                {/* Esercizi Preferiti */}
-                                <div className="glass p-4 rounded-2xl">
-                                    <div className="flex items-center justify-between mb-3">
-                                        <label className="text-sm font-medium">⭐ Esercizi Preferiti</label>
-                                        <button onClick={() => setShowExercisePicker(true)}
-                                            className="px-3 py-1 text-xs bg-[var(--accent-lou)] text-white rounded-lg">
-                                            + Aggiungi
-                                        </button>
-                                    </div>
-                                    <p className="text-xs text-[var(--text-muted)] mb-3">
-                                        Lou darà priorità a questi esercizi nel tuo programma
-                                    </p>
-                                    
-                                    {setupData.favorite_exercises.length > 0 ? (
-                                        <div className="flex flex-wrap gap-2">
-                                            {setupData.favorite_exercises.map(exId => {
-                                                // Find exercise name from availableExercises or custom_exercises
-                                                let exName = exId;
-                                                let isCustom = false;
-                                                // Check custom first
-                                                const customFound = setupData.custom_exercises.find(e => e.id === exId);
-                                                if (customFound) {
-                                                    exName = customFound.name;
-                                                    isCustom = true;
-                                                } else {
-                                                    // Check available exercises
-                                                    Object.values(availableExercises).forEach(muscleExs => {
-                                                        const found = muscleExs.find(e => e.id === exId);
-                                                        if (found) exName = found.name;
-                                                    });
-                                                }
-                                                return (
-                                                    <div key={exId} className={`flex items-center gap-1 px-2 py-1 rounded-lg text-xs ${isCustom ? 'bg-[var(--accent-green-dim)] text-[var(--accent-green)]' : 'bg-[var(--accent-lou-dim)] text-[var(--accent-lou)]'}`}>
-                                                        <span>{isCustom ? '✨ ' : ''}{exName}</span>
-                                                        <button onClick={() => setSetupData({...setupData, favorite_exercises: setupData.favorite_exercises.filter(id => id !== exId)})}
-                                                            className="ml-1 text-[var(--text-muted)] hover:text-[var(--accent-red)]">×</button>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    ) : (
-                                        <p className="text-xs text-[var(--text-muted)] italic">Nessun preferito selezionato</p>
-                                    )}
-                                </div>
-                                
-                                {/* Cycle Tracking - Dr. Stacy Sims */}
-                                <div className="glass p-4 rounded-2xl">
-                                    <div className="flex items-center justify-between mb-3">
-                                        <label className="text-sm font-medium">🌙 Traccia Ciclo Mestruale</label>
-                                        <button onClick={() => setSetupData({...setupData, track_cycle: !setupData.track_cycle})}
-                                            className={`w-12 h-6 rounded-full transition-all ${setupData.track_cycle ? 'bg-[var(--accent-lou)]' : 'bg-[var(--bg-elevated)]'}`}>
-                                            <div className={`w-5 h-5 rounded-full bg-white transition-all ${setupData.track_cycle ? 'ml-6' : 'ml-0.5'}`} />
-                                        </button>
-                                    </div>
-                                    <p className="text-xs text-[var(--text-muted)] mb-3">
-                                        Ottimizza l'intensità in base alla tua fase ormonale (metodo Dr. Stacy Sims)
-                                    </p>
-                                    
-                                    {setupData.track_cycle && (
-                                        <div className="space-y-3 pt-3 border-t border-[var(--border)]">
-                                            <div>
-                                                <label className="text-xs text-[var(--text-muted)] block mb-1">Lunghezza ciclo (giorni)</label>
-                                                <div className="flex gap-1">
-                                                    {[21, 25, 28, 30, 35].map(len => (
-                                                        <button key={len} onClick={() => setSetupData({...setupData, cycle_length: len})}
-                                                            className={`flex-1 p-2 rounded-lg text-sm ${setupData.cycle_length === len ? 'bg-[var(--accent-lou)] text-white' : 'bg-[var(--bg-elevated)]'}`}>
-                                                            {len}
-                                                        </button>
-                                                    ))}
-                                                </div>
-                                            </div>
-                                            <div>
-                                                <label className="text-xs text-[var(--text-muted)] block mb-1">Primo giorno ultimo ciclo</label>
-                                                <input type="date" value={setupData.last_period_start}
-                                                    onChange={e => setSetupData({...setupData, last_period_start: e.target.value})}
-                                                    className="w-full p-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)]" />
-                                            </div>
-                                            
-                                            <div className="text-xs text-[var(--text-muted)] space-y-1 pt-2">
-                                                <p>🟢 <b>Fase Follicolare</b>: Più forza! Ideale per spingere</p>
-                                                <p>🟠 <b>Fase Luteale</b>: Più fatica. Focus tecnica</p>
-                                                <p>🔴 <b>Mestruazione</b>: Ascolta il corpo</p>
-                                            </div>
-                                        </div>
-                                    )}
-                                </div>
-                                
-                                <button onClick={saveProfile} className="w-full btn-lou py-4 rounded-2xl text-lg font-bold">
-                                    💪 Inizia con Lou!
-                                </button>
-                                
-                                {/* Reset button */}
-                                <button onClick={resetAllData} className="w-full mt-4 py-3 rounded-2xl text-sm border border-red-500/30 text-red-400 hover:bg-red-500/10 transition-colors">
-                                    🗑️ Reset completo - Ricomincia da zero
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                );
-            }
-            
-            // Exercise Picker Modal
-            if (showExercisePicker) {
-                const muscleLabels = {
-                    glutes: '🍑 Glutei', quads: '🦵 Quadricipiti', hamstrings: '🦵 Femorali',
-                    back: '🔙 Schiena', chest: '💪 Petto', shoulders: '💪 Spalle',
-                    arms: '💪 Braccia', abs: '🎯 Addominali', custom: '✨ Personalizzati'
-                };
-                
-                const addCustomExercise = () => {
-                    if (!newCustomExercise.name.trim()) return;
-                    const customId = 'custom_' + Date.now();
-                    const newEx = { id: customId, name: newCustomExercise.name.trim(), muscle: newCustomExercise.muscle };
-                    setSetupData({
-                        ...setupData, 
-                        custom_exercises: [...setupData.custom_exercises, newEx],
-                        favorite_exercises: [...setupData.favorite_exercises, customId]
-                    });
-                    setNewCustomExercise({ name: '', muscle: 'glutes' });
-                    setShowAddCustom(false);
-                };
-                
-                const removeCustomExercise = (customId) => {
-                    setSetupData({
-                        ...setupData,
-                        custom_exercises: setupData.custom_exercises.filter(ex => ex.id !== customId),
-                        favorite_exercises: setupData.favorite_exercises.filter(id => id !== customId)
-                    });
-                };
-                
-                return (
-                    <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-end justify-center z-50">
-                        <div className="bg-[var(--bg-primary)] w-full max-w-lg max-h-[85vh] rounded-t-3xl flex flex-col">
-                            <div className="p-4 border-b border-[var(--border)] flex items-center justify-between">
-                                <h2 className="text-lg font-bold">⭐ Scegli Esercizi Preferiti</h2>
-                                <button onClick={() => setShowExercisePicker(false)} className="text-2xl">×</button>
-                            </div>
-                            <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                                {/* Custom Exercises Section */}
-                                <div className="glass p-3 rounded-xl border-2 border-dashed border-[var(--accent-lou)]">
-                                    <div className="flex items-center justify-between mb-2">
-                                        <h3 className="font-medium">{muscleLabels.custom}</h3>
-                                        <button onClick={() => setShowAddCustom(!showAddCustom)} 
-                                            className="px-2 py-1 text-xs bg-[var(--accent-lou)] text-white rounded-lg">
-                                            + Nuovo
-                                        </button>
-                                    </div>
-                                    
-                                    {showAddCustom && (
-                                        <div className="mb-3 p-3 bg-[var(--bg-elevated)] rounded-lg space-y-2">
-                                            <input type="text" placeholder="Nome esercizio..."
-                                                value={newCustomExercise.name}
-                                                onChange={e => setNewCustomExercise({...newCustomExercise, name: e.target.value})}
-                                                className="w-full p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border)] text-sm" />
-                                            <select value={newCustomExercise.muscle}
-                                                onChange={e => setNewCustomExercise({...newCustomExercise, muscle: e.target.value})}
-                                                className="w-full p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border)] text-sm">
-                                                <option value="glutes">🍑 Glutei</option>
-                                                <option value="quads">🦵 Quadricipiti</option>
-                                                <option value="hamstrings">🦵 Femorali</option>
-                                                <option value="back">🔙 Schiena</option>
-                                                <option value="chest">💪 Petto</option>
-                                                <option value="shoulders">💪 Spalle</option>
-                                                <option value="arms">💪 Braccia</option>
-                                                <option value="abs">🎯 Addominali</option>
-                                            </select>
-                                            <button onClick={addCustomExercise}
-                                                className="w-full py-2 bg-[var(--accent-lou)] text-white rounded-lg text-sm font-medium">
-                                                ✓ Aggiungi
-                                            </button>
-                                        </div>
-                                    )}
-                                    
-                                    {setupData.custom_exercises.length > 0 ? (
-                                        <div className="flex flex-wrap gap-2">
-                                            {setupData.custom_exercises.map(ex => {
-                                                const isSelected = setupData.favorite_exercises.includes(ex.id);
-                                                return (
-                                                    <div key={ex.id} className="flex items-center gap-1">
-                                                        <button
-                                                            onClick={() => {
-                                                                if (isSelected) {
-                                                                    setSetupData({...setupData, favorite_exercises: setupData.favorite_exercises.filter(id => id !== ex.id)});
-                                                                } else {
-                                                                    setSetupData({...setupData, favorite_exercises: [...setupData.favorite_exercises, ex.id]});
-                                                                }
-                                                            }}
-                                                            className={`px-3 py-2 rounded-lg text-sm transition-all ${isSelected ? 'bg-[var(--accent-lou)] text-white' : 'bg-[var(--bg-elevated)]'}`}>
-                                                            {ex.name}
-                                                        </button>
-                                                        <button onClick={() => removeCustomExercise(ex.id)}
-                                                            className="w-6 h-6 flex items-center justify-center text-xs text-[var(--text-muted)] hover:text-[var(--accent-red)] bg-[var(--bg-elevated)] rounded">
-                                                            🗑
-                                                        </button>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    ) : (
-                                        <p className="text-xs text-[var(--text-muted)] italic">Aggiungi esercizi che non trovi nella lista</p>
-                                    )}
-                                </div>
-                                
-                                {/* Standard Exercises by Muscle */}
-                                {Object.entries(availableExercises).map(([muscle, exercises]) => (
-                                    <div key={muscle} className="glass p-3 rounded-xl">
-                                        <h3 className="font-medium mb-2">{muscleLabels[muscle] || muscle}</h3>
-                                        <div className="flex flex-wrap gap-2">
-                                            {exercises.map(ex => {
-                                                const isSelected = setupData.favorite_exercises.includes(ex.id);
-                                                return (
-                                                    <button key={ex.id}
-                                                        onClick={() => {
-                                                            if (isSelected) {
-                                                                setSetupData({...setupData, favorite_exercises: setupData.favorite_exercises.filter(id => id !== ex.id)});
-                                                            } else {
-                                                                setSetupData({...setupData, favorite_exercises: [...setupData.favorite_exercises, ex.id]});
-                                                            }
-                                                        }}
-                                                        className={`px-3 py-2 rounded-lg text-sm transition-all ${isSelected ? 'bg-[var(--accent-lou)] text-white' : 'bg-[var(--bg-elevated)]'}`}>
-                                                        {ex.name}
-                                                    </button>
-                                                );
-                                            })}
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                            <div className="p-4 border-t border-[var(--border)]">
-                                <button onClick={() => setShowExercisePicker(false)} className="w-full btn-lou py-3 rounded-xl font-bold">
-                                    ✓ Fatto ({setupData.favorite_exercises.length} selezionati)
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                );
-            }
-            
-            return (
-                <div className="h-full flex flex-col bg-gradient-lou">
-                    {/* Header */}
-                    <div className="p-4 border-b border-[var(--border)]">
-                        <div className="flex items-center justify-between">
-                            <div>
-                                <h1 className="text-xl font-bold text-[var(--accent-lou)]">🏋️‍♀️ Lou</h1>
-                                <p className="text-xs text-[var(--text-muted)]">Sculpting Coach</p>
-                            </div>
-                            {stats && (
-                                <div className="text-right">
-                                    <div className="text-lg font-bold text-[var(--accent-lou)]">{stats.current_streak}🔥</div>
-                                    <div className="text-[10px] text-[var(--text-muted)]">streak</div>
-                                </div>
-                            )}
-                        </div>
-                        
-                        {/* Tabs */}
-                        <div className="flex gap-2 mt-3">
-                            {[{id: 'today', label: '📅 Oggi'}, {id: 'program', label: '📋 Programma'}, {id: 'stats', label: '📊 Stats'}, {id: 'chat', label: '💬 Chat'}].map(t => (
-                                <button key={t.id} onClick={() => setActiveTab(t.id)}
-                                    className={`flex-1 py-2 rounded-xl text-sm font-medium ${activeTab === t.id ? 'bg-[var(--accent-lou)] text-white' : 'bg-[var(--bg-elevated)]'}`}>
-                                    {t.label}
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                    
-                    <div className="flex-1 overflow-y-auto p-4" style={{ paddingBottom: 'calc(100px + var(--safe-bottom))' }}>
-                        <div className="max-w-2xl mx-auto">
-                            
-                            {/* TODAY TAB */}
-                            {activeTab === 'today' && (
-                                <>
-                                    {!program ? (
-                                        <div className="glass p-6 rounded-2xl text-center">
-                                            <span className="text-5xl block mb-4">🏋️‍♀️</span>
-                                            <h3 className="text-lg font-bold mb-2">Nessun programma attivo</h3>
-                                            <p className="text-sm text-[var(--text-muted)] mb-4">Lou creerà un programma su misura per te!</p>
-                                            <button onClick={generateProgram} disabled={generating}
-                                                className="btn-lou px-6 py-3 rounded-xl font-bold">
-                                                {generating ? '🔄 Generazione...' : '✨ Genera Programma'}
-                                            </button>
-                                        </div>
-                                    ) : todayWorkout?.program_completed ? (
-                                        <div className="glass p-6 rounded-2xl text-center">
-                                            <span className="text-5xl block mb-4">🎉</span>
-                                            <h3 className="text-xl font-bold mb-2 text-[var(--accent-lou)]">Programma Completato!</h3>
-                                            <p className="text-sm text-[var(--text-muted)] mb-2">
-                                                Hai finito {todayWorkout.weeks_completed} settimane di allenamento!
-                                            </p>
-                                            <p className="text-sm mb-6">{todayWorkout.suggestion}</p>
-                                            
-                                            <div className="glass p-4 rounded-xl mb-4 text-left">
-                                                <p className="text-xs text-[var(--text-muted)] mb-2">Il nuovo programma partirà con:</p>
-                                                <ul className="text-sm space-y-1">
-                                                    <li>✅ Pesi aggiornati basati sui tuoi progressi</li>
-                                                    <li>✅ Stesse preferenze muscolari</li>
-                                                    <li>✅ Nuovi stimoli per continuare a crescere</li>
-                                                </ul>
-                                            </div>
-                                            
-                                            <button onClick={generateProgram} disabled={generating}
-                                                className="btn-lou px-6 py-3 rounded-xl font-bold">
-                                                {generating ? '🔄 Generazione...' : '🚀 Nuovo Ciclo'}
-                                            </button>
-                                        </div>
-                                    ) : todayWorkout?.workout ? (
-                                        <div className="space-y-4">
-                                            {/* Motivation */}
-                                            {todayWorkout.motivation && (
-                                                <div className="glass p-4 rounded-2xl border-l-4 border-[var(--accent-lou)]">
-                                                    <p className="text-sm">{todayWorkout.motivation}</p>
-                                                </div>
-                                            )}
-                                            
-                                            {/* Cycle Phase - Dr. Stacy Sims */}
-                                            {todayWorkout.cycle_phase && (
-                                                <div className={`glass p-4 rounded-2xl border-l-4 ${
-                                                    todayWorkout.cycle_phase.phase === 'follicular' ? 'border-green-500 bg-green-500/10' :
-                                                    todayWorkout.cycle_phase.phase === 'ovulation' ? 'border-yellow-500 bg-yellow-500/10' :
-                                                    todayWorkout.cycle_phase.phase === 'luteal' ? 'border-orange-500 bg-orange-500/10' :
-                                                    todayWorkout.cycle_phase.phase === 'pms' ? 'border-purple-500 bg-purple-500/10' :
-                                                    'border-red-500 bg-red-500/10'
-                                                }`}>
-                                                    <div className="flex items-center justify-between mb-1">
-                                                        <span className="text-sm font-bold">{todayWorkout.cycle_phase.phase_name}</span>
-                                                        <span className="text-xs text-[var(--text-muted)]">Giorno {todayWorkout.cycle_phase.day}</span>
-                                                    </div>
-                                                    <p className="text-xs">{todayWorkout.cycle_phase.recommendation}</p>
-                                                    <p className="text-[10px] text-[var(--text-muted)] mt-1">
-                                                        Focus: {todayWorkout.cycle_phase.focus}
-                                                    </p>
-                                                </div>
-                                            )}
-                                            
-                                            {/* Deload Warning */}
-                                            {todayWorkout.needs_deload && (
-                                                <div className="glass p-4 rounded-2xl border-l-4 border-orange-500 bg-orange-500/10">
-                                                    <div className="flex items-center gap-2">
-                                                        <span className="text-xl">⚠️</span>
-                                                        <div>
-                                                            <p className="text-sm font-bold text-orange-400">Deload consigliato!</p>
-                                                            <p className="text-xs text-[var(--text-muted)]">RPE medio {todayWorkout.avg_rpe_week} - Oggi focus tecnica, -20% peso</p>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            )}
-                                            
-                                            {/* Week Progress */}
-                                            {program && (
-                                                <div className="flex items-center justify-between text-sm">
-                                                    <span className="text-[var(--text-muted)]">Settimana {program.current_week} di {program.weeks_total}</span>
-                                                    <div className="flex-1 mx-3 h-1 bg-[var(--bg-elevated)] rounded-full overflow-hidden">
-                                                        <div className="h-full bg-[var(--accent-lou)]" style={{ width: `${(program.current_week / program.weeks_total) * 100}%` }} />
-                                                    </div>
-                                                    <span className="text-[var(--accent-lou)]">{Math.round((program.current_week / program.weeks_total) * 100)}%</span>
-                                                </div>
-                                            )}
-                                            
-                                            {/* Periodization Phase */}
-                                            {todayWorkout.phase_info && (
-                                                <div className="glass p-3 rounded-xl border-l-4" style={{
-                                                    borderLeftColor: todayWorkout.phase_info.phase === 'deload' ? '#888' :
-                                                                     todayWorkout.phase_info.phase === 'peak' ? '#ef4444' :
-                                                                     todayWorkout.phase_info.phase === 'strength' ? '#ef4444' :
-                                                                     todayWorkout.phase_info.phase === 'intensificazione' ? '#eab308' :
-                                                                     todayWorkout.phase_info.phase === 'metabolic' ? '#f97316' :
-                                                                     todayWorkout.phase_info.phase === 'accumulo' ? '#22c55e' : 'var(--accent-lou)'
-                                                }}>
-                                                    <div className="flex items-center justify-between">
-                                                        <span className="font-bold">{todayWorkout.phase_info.label}</span>
-                                                        <span className="text-xs text-[var(--text-muted)]">{todayWorkout.periodization === 'weekly' ? 'Periodizzazione Settimanale' : 'DUP'}</span>
-                                                    </div>
-                                                    <p className="text-xs text-[var(--text-muted)] mt-1">{todayWorkout.phase_info.description}</p>
-                                                </div>
-                                            )}
-                                            
-                                            {/* Workout Header */}
-                                            <div className="glass p-4 rounded-2xl">
-                                                <div className="flex items-center justify-between mb-2">
-                                                    <h2 className="text-lg font-bold">{todayWorkout.workout.name}</h2>
-                                                    <div className="flex items-center gap-2">
-                                                        <span className="text-sm text-[var(--text-muted)]">~{todayWorkout.workout.estimated_minutes}min</span>
-                                                        <button onClick={() => setShowReschedule(true)} className="text-xs px-2 py-1 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--accent-lou-dim)]" title="Sposta giorno">
-                                                            📅
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                                <div className="flex gap-2">
-                                                    {todayWorkout.workout.muscle_groups?.map(mg => (
-                                                        <span key={mg} className="text-xs px-2 py-1 rounded-full bg-[var(--accent-lou-dim)] text-[var(--accent-lou)]">
-                                                            {muscleGroups.find(m => m.id === mg)?.label || mg}
-                                                        </span>
-                                                    ))}
-                                                </div>
-                                            </div>
-                                            
-                                            {/* Exercises */}
-                                            <div className="space-y-3">
-                                                {todayWorkout.workout.exercises?.map((ex, i) => (
-                                                    <div key={ex.id} className={`glass p-4 rounded-2xl ${ex.completed ? 'opacity-60' : ''}`}>
-                                                        <div className="flex items-center justify-between">
-                                                            <div className="flex-1">
-                                                                {/* Exercise name and completion */}
-                                                                <div className="flex items-center gap-2">
-                                                                    <span className="font-bold">{i + 1}. {ex.name}</span>
-                                                                    {ex.completed && <span className="text-green-400">✓</span>}
-                                                                </div>
-                                                                
-                                                                {/* Simple: Sets × Reps @ Weight */}
-                                                                <div className="text-lg text-[var(--accent-lou)] font-medium mt-1">
-                                                                    {ex.sets}×{ex.target_reps || ex.reps_min} @ {ex.smart_weight || ex.last_weight || '?'}kg
-                                                                </div>
-                                                                
-                                                                {/* One line explanation */}
-                                                                {ex.smart_reason && (
-                                                                    <div className="text-xs text-[var(--text-muted)] mt-1">
-                                                                        {ex.smart_reason}
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                            
-                                                            {!ex.completed && (
-                                                                <button onClick={() => { 
-                                                                    setLoggingExercise(ex); 
-                                                                    setLogData({
-                                                                        ...logData, 
-                                                                        weight: ex.smart_weight || ex.last_weight || '', 
-                                                                        reps: Array(ex.sets).fill(ex.target_reps || ex.reps_min)
-                                                                    }); 
-                                                                }}
-                                                                    className="btn-lou px-4 py-2 rounded-xl text-sm">
-                                                                    Log
-                                                                </button>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    ) : (
-                                        <div className="glass p-6 rounded-2xl text-center">
-                                            <span className="text-5xl block mb-4">🧘</span>
-                                            <h3 className="text-lg font-bold mb-2">{todayWorkout?.message || 'Giorno di riposo'}</h3>
-                                            {todayWorkout?.next_workout && (
-                                                <p className="text-sm text-[var(--text-muted)] mb-4">
-                                                    Prossimo: {todayWorkout.next_workout.name}
-                                                </p>
-                                            )}
-                                            {program && (
-                                                <button onClick={() => setShowReschedule('bring')} className="btn-lou px-4 py-2 rounded-xl text-sm">
-                                                    💪 Allenati oggi comunque
-                                                </button>
-                                            )}
-                                        </div>
-                                    )}
-                                </>
-                            )}
-                            
-                            {/* PROGRAM TAB */}
-                            {activeTab === 'program' && (
-                                <>
-                                    {!program ? (
-                                        <div className="glass p-6 rounded-2xl text-center">
-                                            <p className="text-[var(--text-muted)] mb-4">Nessun programma attivo</p>
-                                            <button onClick={generateProgram} disabled={generating} className="btn-lou px-6 py-3 rounded-xl">
-                                                {generating ? '🔄 Generazione...' : '✨ Genera Programma'}
-                                            </button>
-                                        </div>
-                                    ) : (
-                                        <div className="space-y-4">
-                                            <div className="glass p-4 rounded-2xl">
-                                                <h2 className="text-lg font-bold mb-1">{program.name}</h2>
-                                                <div className="text-sm text-[var(--text-muted)]">
-                                                    {program.split_type} • Settimana {program.current_week}/{program.weeks_total}
-                                                </div>
-                                            </div>
-                                            
-                                            {program.days?.map((day, i) => (
-                                                <div key={day.id} className="glass p-4 rounded-2xl">
-                                                    <div className="flex items-center justify-between mb-3">
-                                                        <h3 className="font-bold">{['', 'Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'][day.day_of_week]} - {day.name}</h3>
-                                                        <span className="text-xs text-[var(--text-muted)]">{day.estimated_minutes}min</span>
-                                                    </div>
-                                                    <div className="space-y-2">
-                                                        {day.exercises?.map((ex, j) => (
-                                                            <div key={ex.id} className="flex items-center justify-between p-2 bg-[var(--bg-elevated)] rounded-lg">
-                                                                <div>
-                                                                    <span className="text-sm font-medium">{ex.name}</span>
-                                                                    <span className="text-xs text-[var(--text-muted)] ml-2">{ex.equipment}</span>
-                                                                </div>
-                                                                <span className="text-sm">{ex.sets}×{ex.reps_min}-{ex.reps_max}</span>
-                                                            </div>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                            ))}
-                                            
-                                            <button onClick={generateProgram} disabled={generating}
-                                                className="w-full btn-ghost py-3 rounded-xl text-sm">
-                                                🔄 Rigenera Programma
-                                            </button>
-                                        </div>
-                                    )}
-                                </>
-                            )}
-                            
-                            {/* STATS TAB */}
-                            {activeTab === 'stats' && stats && (
-                                <div className="space-y-4">
-                                    {/* Overview */}
-                                    <div className="grid grid-cols-2 gap-3">
-                                        <div className="glass p-4 rounded-2xl text-center">
-                                            <div className="text-2xl font-bold text-[var(--accent-lou)]">{stats.total_sessions}</div>
-                                            <div className="text-xs text-[var(--text-muted)]">Sessioni (30g)</div>
-                                        </div>
-                                        <div className="glass p-4 rounded-2xl text-center">
-                                            <div className="text-2xl font-bold text-[var(--accent-green)]">{stats.prs_count}</div>
-                                            <div className="text-xs text-[var(--text-muted)]">PR 🎉</div>
-                                        </div>
-                                        <div className="glass p-4 rounded-2xl text-center">
-                                            <div className="text-2xl font-bold text-[var(--accent-orange)]">{(stats.total_volume_kg/1000).toFixed(1)}k</div>
-                                            <div className="text-xs text-[var(--text-muted)]">kg Volume</div>
-                                        </div>
-                                        <div className="glass p-4 rounded-2xl text-center">
-                                            <div className="text-2xl font-bold text-[var(--accent-cyan)]">{stats.total_time_minutes}</div>
-                                            <div className="text-xs text-[var(--text-muted)]">Minuti</div>
-                                        </div>
-                                    </div>
-                                    
-                                    {/* Volume by Muscle */}
-                                    {stats.volume_by_muscle && Object.keys(stats.volume_by_muscle).length > 0 && (
-                                        <div className="glass p-4 rounded-2xl">
-                                            <h3 className="font-bold mb-3">Volume per Muscolo</h3>
-                                            <div className="space-y-2">
-                                                {Object.entries(stats.volume_by_muscle).sort((a, b) => b[1] - a[1]).map(([muscle, vol]) => {
-                                                    const maxVol = Math.max(...Object.values(stats.volume_by_muscle));
-                                                    const pct = (vol / maxVol) * 100;
-                                                    const mg = muscleGroups.find(m => m.id === muscle);
-                                                    return (
-                                                        <div key={muscle}>
-                                                            <div className="flex justify-between text-sm mb-1">
-                                                                <span>{mg?.label || muscle}</span>
-                                                                <span>{(vol/1000).toFixed(1)}k kg</span>
-                                                            </div>
-                                                            <div className="h-2 bg-[var(--bg-elevated)] rounded-full overflow-hidden">
-                                                                <div className="h-full rounded-full" style={{ width: `${pct}%`, background: mg?.color || 'var(--accent-lou)' }}></div>
-                                                            </div>
-                                                        </div>
-                                                    );
-                                                })}
-                                            </div>
-                                        </div>
-                                    )}
-                                    
-                                    <button onClick={() => setShowSetup(true)} className="w-full btn-ghost py-3 rounded-xl text-sm">
-                                        ⚙️ Modifica Profilo
-                                    </button>
-                                </div>
-                            )}
-                            
-                            {/* CHAT TAB */}
-                            {activeTab === 'chat' && (
-                                <div className="h-full -m-4" style={{height: 'calc(100vh - 180px)'}}>
-                                    <ChatView coach="lou" />
-                                </div>
-                            )}
-                        </div>
-                    </div>
-                    
-                    {/* Log Exercise Modal */}
-                    {loggingExercise && (
-                        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4" onClick={() => setLoggingExercise(null)}>
-                            <div className="bg-[var(--bg-card)] w-full max-w-md rounded-2xl p-6 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-                                <h3 className="text-lg font-bold mb-4">{loggingExercise.name}</h3>
-                                
-                                {/* Weight */}
-                                <div className="mb-4">
-                                    <label className="text-sm text-[var(--text-muted)] mb-2 block">Peso (kg)</label>
-                                    <input type="number" value={logData.weight} onChange={e => setLogData({...logData, weight: e.target.value})}
-                                        className="w-full p-3 bg-[var(--bg-elevated)] rounded-xl border border-[var(--border)] text-lg font-bold text-center"
-                                        placeholder={loggingExercise.smart_weight || loggingExercise.last_weight || '0'} />
-                                    {loggingExercise.smart_reason && (
-                                        <p className="text-xs text-[var(--accent-lou)] mt-1 text-center">{loggingExercise.smart_reason}</p>
-                                    )}
-                                </div>
-                                
-                                {/* Reps per set */}
-                                <div className="mb-4">
-                                    <label className="text-sm text-[var(--text-muted)] mb-2 block">Reps per set</label>
-                                    <div className="grid grid-cols-4 gap-2">
-                                        {Array(loggingExercise.sets).fill(0).map((_, i) => (
-                                            <input key={i} type="number" value={logData.reps[i] || ''}
-                                                onChange={e => {
-                                                    const newReps = [...logData.reps];
-                                                    newReps[i] = parseInt(e.target.value) || 0;
-                                                    setLogData({...logData, reps: newReps});
-                                                }}
-                                                className="p-3 bg-[var(--bg-elevated)] rounded-lg border border-[var(--border)] text-center font-bold"
-                                                placeholder={loggingExercise.reps_min.toString()} />
-                                        ))}
-                                    </div>
-                                </div>
-                                
-                                {/* RPE Slider */}
-                                <div className="mb-4">
-                                    <label className="text-sm text-[var(--text-muted)] mb-2 block">
-                                        RPE (Fatica percepita): <span className="font-bold text-[var(--accent-lou)]">{logData.rpe}</span>
-                                    </label>
-                                    <input type="range" min="1" max="10" value={logData.rpe} 
-                                        onChange={e => setLogData({...logData, rpe: parseInt(e.target.value)})}
-                                        className="w-full h-3 rounded-lg appearance-none cursor-pointer"
-                                        style={{ background: `linear-gradient(to right, var(--accent-lou) ${(logData.rpe - 1) * 11.1}%, var(--bg-elevated) ${(logData.rpe - 1) * 11.1}%)` }} />
-                                    <div className="flex justify-between text-xs text-[var(--text-muted)] mt-2">
-                                        <span>😴 Facile</span>
-                                        <span>💪 Medio</span>
-                                        <span>💀 Max</span>
-                                    </div>
-                                    <p className="text-xs text-center mt-2 text-[var(--accent-lou)]">
-                                        {logData.rpe <= 3 && "Potevi farne molte altre"}
-                                        {logData.rpe >= 4 && logData.rpe <= 5 && "Ne avevi ancora 4-5 nel serbatoio"}
-                                        {logData.rpe >= 6 && logData.rpe <= 7 && "Impegnativo, 2-3 reps in più max"}
-                                        {logData.rpe === 8 && "Duro, forse 1-2 reps in più"}
-                                        {logData.rpe === 9 && "Quasi al limite!"}
-                                        {logData.rpe === 10 && "Cedimento totale 💀"}
-                                    </p>
-                                </div>
-                                
-                                {/* Feedback */}
-                                <div className="mb-6">
-                                    <label className="text-sm text-[var(--text-muted)] mb-2 block">Com'è stato?</label>
-                                    <div className="grid grid-cols-3 gap-2">
-                                        <button onClick={() => setLogData({...logData, feedback: 'too_hard'})}
-                                            className={`p-3 rounded-xl text-sm transition-all ${logData.feedback === 'too_hard' ? 'bg-red-500/30 ring-2 ring-red-500' : 'bg-[var(--bg-elevated)]'}`}>
-                                            😫 Duro
-                                        </button>
-                                        <button onClick={() => setLogData({...logData, feedback: 'perfect'})}
-                                            className={`p-3 rounded-xl text-sm transition-all ${logData.feedback === 'perfect' ? 'bg-green-500/30 ring-2 ring-green-500' : 'bg-[var(--bg-elevated)]'}`}>
-                                            💪 Giusto
-                                        </button>
-                                        <button onClick={() => setLogData({...logData, feedback: 'too_easy'})}
-                                            className={`p-3 rounded-xl text-sm transition-all ${logData.feedback === 'too_easy' ? 'bg-orange-500/30 ring-2 ring-orange-500' : 'bg-[var(--bg-elevated)]'}`}>
-                                            😴 Facile
-                                        </button>
-                                    </div>
-                                </div>
-                                
-                                <button onClick={logExercise} className="w-full btn-lou py-4 rounded-xl font-bold">
-                                    ✓ Salva
-                                </button>
-                                
-                                <button onClick={() => setLoggingExercise(null)} className="w-full py-3 text-sm text-[var(--text-muted)] mt-2">
-                                    Annulla
-                                </button>
-                            </div>
-                        </div>
-                    )}
-                    
-                    {/* Reschedule Modal */}
-                    {showReschedule && (showReschedule === 'bring' || todayWorkout?.workout) && (
-                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={() => setShowReschedule(false)}>
-                            <div className="glass p-6 rounded-2xl w-full max-w-sm" onClick={e => e.stopPropagation()}>
-                                <div className="flex items-center gap-3 mb-4">
-                                    <img src={louAvatar} alt="Lou" className="w-12 h-12 rounded-full object-cover" />
-                                    <div>
-                                        <h3 className="font-bold">{showReschedule === 'bring' ? 'Scegli Allenamento' : 'Sposta Allenamento'}</h3>
-                                        <p className="text-xs text-[var(--text-muted)]">{showReschedule === 'bring' ? 'Quale vuoi fare oggi?' : todayWorkout?.workout?.name}</p>
-                                    </div>
-                                </div>
-                                
-                                {showReschedule === 'bring' ? (
-                                    <>
-                                        <p className="text-sm text-[var(--text-muted)] mb-4">Scegli un allenamento da portare a oggi:</p>
-                                        <div className="space-y-2 mb-4 max-h-60 overflow-y-auto">
-                                            {program?.days?.map(day => (
-                                                <button key={day.id} onClick={() => rescheduleWorkout(new Date().getDay() === 0 ? 7 : new Date().getDay(), day.id)}
-                                                    className="w-full p-3 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--accent-lou-dim)] text-left">
-                                                    <div className="flex justify-between items-center">
-                                                        <div>
-                                                            <span className="font-medium">{day.name}</span>
-                                                            <span className="text-xs text-[var(--text-muted)] ml-2">({dayNames[day.day_of_week]})</span>
-                                                        </div>
-                                                        <span className="text-xs text-[var(--text-muted)]">{day.estimated_minutes}min</span>
-                                                    </div>
-                                                    <div className="flex gap-1 mt-1">
-                                                        {day.muscle_groups?.map(mg => (
-                                                            <span key={mg} className="text-[10px] px-1 py-0.5 rounded bg-[var(--accent-lou-dim)] text-[var(--accent-lou)]">
-                                                                {muscleGroups.find(m => m.id === mg)?.label?.split(' ')[0] || mg}
-                                                            </span>
-                                                        ))}
-                                                    </div>
-                                                </button>
-                                            ))}
-                                        </div>
-                                    </>
-                                ) : (
-                                    <>
-                                        <p className="text-sm text-[var(--text-muted)] mb-4">Non riesci oggi? Nessun problema, scegli un altro giorno!</p>
-                                        
-                                        <div className="grid grid-cols-7 gap-1 mb-4">
-                                            {[1,2,3,4,5,6,7].map(day => (
-                                                <button key={day} onClick={() => rescheduleWorkout(day)}
-                                                    className={`p-2 rounded-lg text-center text-sm ${day === (new Date().getDay() === 0 ? 7 : new Date().getDay()) ? 'bg-[var(--accent-lou)] text-white' : 'bg-[var(--bg-elevated)] hover:bg-[var(--accent-lou-dim)]'}`}>
-                                                    {dayNames[day]}
-                                                </button>
-                                            ))}
-                                        </div>
-                                    </>
-                                )}
-                                
-                                <button onClick={() => setShowReschedule(false)} className="w-full py-2 text-sm text-[var(--text-muted)]">
-                                    Annulla
-                                </button>
-                            </div>
-                        </div>
-                    )}
-                </div>
-            );
-        };
-        
         // ==================== ACTIVITY VIEW ====================
         
         const ActivityView = () => {
@@ -3174,7 +2266,7 @@
                 { id: 'food', icon: '🍽️', label: 'Food' },
                 { id: 'sensei', icon: '🥋', label: 'Sensei', accent: 'sensei' },
                 { id: 'sakura', icon: '🌸', label: 'Sakura', accent: 'sakura' },
-                { id: 'lou', icon: '🏋️‍♀️', label: 'Lou', accent: 'lou' },
+                { id: 'lou', icon: '🧠', label: 'Lou', accent: 'lou' },
                 { id: 'trend', icon: '📈', label: 'Trend' },
                 { id: 'activities', icon: '🏃', label: 'Attività' },
                 { id: 'profile', icon: '⚙️', label: 'Profilo' }
@@ -3216,7 +2308,7 @@
                             {tab === 'food' && <FoodView onAskCoach={handleAskCoach} onDeepAnalysis={handleDeepAnalysis} />}
                             {tab === 'sensei' && <ChatView coach="sensei" initialMessage={initialMessage} onMessageSent={() => setInitialMessage(null)} />}
                             {tab === 'sakura' && <ChatView coach="sakura" initialMessage={initialMessage} onMessageSent={() => setInitialMessage(null)} />}
-                            {tab === 'lou' && <LouView />}
+                            {tab === 'lou' && <ChatView coach="lou" initialMessage={initialMessage} onMessageSent={() => setInitialMessage(null)} />}
                             {tab === 'trend' && <TrendView />}
                             {tab === 'activities' && <ActivityView />}
                             {tab === 'profile' && <ProfileView onLogout={onLogout} />}
