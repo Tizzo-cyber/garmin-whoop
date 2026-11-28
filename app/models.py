@@ -39,6 +39,10 @@ class User(db.Model):
     carbs_goal = db.Column(db.Integer, default=250)    # grammi
     fat_goal = db.Column(db.Integer, default=70)       # grammi
     
+    # Alimentazione (i coach non devono mai suggerire cio' che l'utente non mangia)
+    diet = db.Column(db.String(20), default='omnivore')   # omnivore, pescatarian, vegetarian, vegan
+    food_restrictions = db.Column(db.Text)                 # allergie, intolleranze, cibi che non mangia
+    
     # Timestamps
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

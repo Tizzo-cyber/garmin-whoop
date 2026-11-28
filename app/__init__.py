@@ -48,6 +48,8 @@ def create_app():
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS protein_goal INTEGER DEFAULT 120",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS carbs_goal INTEGER DEFAULT 250",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS fat_goal INTEGER DEFAULT 70",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS diet VARCHAR(20) DEFAULT 'omnivore'",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS food_restrictions TEXT",
                 # Cycle tracking (Dr. Stacy Sims)
                 "ALTER TABLE gym_profiles ADD COLUMN IF NOT EXISTS track_cycle BOOLEAN DEFAULT FALSE",
                 "ALTER TABLE gym_profiles ADD COLUMN IF NOT EXISTS cycle_length INTEGER DEFAULT 28",
@@ -146,15 +148,24 @@ def create_app():
                 'name': user.name,
                 'birth_year': user.birth_year,
                 'garmin_connected': bool(user.garmin_email),
+                'diet': user.diet or 'omnivore',
+                'food_restrictions': user.food_restrictions or '',
                 'last_sync': user.last_sync.isoformat() if user.last_sync else None
             }
         })
     
-    @app.route('/api/profile', methods=['PUT'])
+    @app.route('/api/profile', methods=['GET', 'PUT'])
     @token_required
     def update_profile(current_user):
-        """Aggiorna profilo utente"""
-        data = request.get_json()
+        """Legge o aggiorna il profilo utente"""
+        if request.method == 'GET':
+            return jsonify({'name': current_user.name, 'birth_year': current_user.birth_year,
+                            'diet': current_user.diet or 'omnivore', 'food_restrictions': current_user.food_restrictions or ''})
+        data = request.get_json() or {}
+        if data.get('diet') in ('omnivore', 'pescatarian', 'vegetarian', 'vegan'):
+            current_user.diet = data['diet']
+        if 'food_restrictions' in data:
+            current_user.food_restrictions = str(data.get('food_restrictions') or '').strip()[:300]
         if data.get('name'):
             current_user.name = data['name']
         if data.get('birth_year'):
@@ -1696,6 +1707,25 @@ MEDITAZIONI: Segui le istruzioni sopra per la durata richiesta (ignora limite pa
             lines.append(f"- [{_coach_label(m.coach or 'sensei')}] {who}: {txt[:160]}{'...' if len(txt) > 160 else ''}")
         return "\n".join(lines) if lines else "Nessuno scambio recente con gli altri coach"
 
+    def _diet_rule(user):
+        """Vincolo alimentare da inserire in ogni prompt che puo' parlare di cibo."""
+        diet = getattr(user, 'diet', None) or 'omnivore'
+        notes = (getattr(user, 'food_restrictions', None) or '').strip()
+        lines = []
+        if diet == 'vegan':
+            lines.append("L'utente e' VEGANO. NON suggerire MAI carne, pesce, uova, latticini, miele ne' altri prodotti di origine animale, nemmeno come alternativa o esempio. "
+                         "Per le proteine proponi legumi, tofu, tempeh, seitan, soia, frutta secca, semi e cereali; ricorda con garbo vitamina B12 e ferro solo se pertinente.")
+        elif diet == 'vegetarian':
+            lines.append("L'utente e' VEGETARIANO. NON suggerire MAI carne o pesce (niente pollo, manzo, tonno, salmone, ecc., nemmeno come esempio). "
+                         "Per le proteine proponi uova, latticini, legumi, tofu, tempeh, seitan, frutta secca.")
+        elif diet == 'pescatarian':
+            lines.append("L'utente e' PESCETARIANO: mangia pesce ma NON carne. NON suggerire MAI carne (pollo, manzo, maiale, ecc.).")
+        if notes:
+            lines.append(f"Allergie, intolleranze o cibi che NON mangia: {notes}. Non suggerirli mai.")
+        if not lines:
+            return ""
+        return "\n\n!!! VINCOLO ALIMENTARE (ASSOLUTO, ha la precedenza su tutto) !!!\n" + "\n".join(lines)
+
     def _memory_sections(user, memories, coach):
         """Blocco di testo con memoria + istruzioni, da inserire in OGNI prompt coach."""
         facts, profile, sessions = _split_memories(memories)
@@ -2461,7 +2491,7 @@ Costruisci e aggiorni nel tempo un profilo di {name} (temi, punti di forza, sche
             traceback.print_exc()
             return None, None, f'Errore prompt: {str(e)}'
 
-        messages = [{"role": "system", "content": system_prompt}]
+        messages = [{"role": "system", "content": system_prompt + _diet_rule(current_user)}]
         messages += [{"role": m.role, "content": m.content} for m in history]
         messages.append({"role": "user", "content": msg})
 
@@ -2755,7 +2785,7 @@ ANALIZZA E RISPONDI IN ITALIANO. Struttura la risposta cosi:
 💡 **RACCOMANDAZIONI**
 (3-5 azioni concrete e specifiche, includi consigli nutrizionali)
 
-Sii specifico, cita numeri esatti, evita generalita. Parla come uno scienziato entusiasta!"""
+Sii specifico, cita numeri esatti, evita generalita. Parla come uno scienziato entusiasta!{_diet_rule(current_user)}"""
 
             # Chiama GPT-4o per analisi profonda (più affidabile di GPT-5 per questo task)
             full_prompt = f"""RUOLO: Sei Dr. Data, scienziato dei dati biometrici. Analizzi pattern complessi con entusiasmo scientifico, spiegando le correlazioni in modo accessibile ma rigoroso. Fai parte del Performance Lab insieme a Dr. Sensei e Dr. Sakura.
