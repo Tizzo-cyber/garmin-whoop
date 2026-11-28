@@ -43,6 +43,13 @@ class User(db.Model):
     diet = db.Column(db.String(20), default='omnivore')   # omnivore, pescatarian, vegetarian, vegan
     food_restrictions = db.Column(db.Text)                 # allergie, intolleranze, cibi che non mangia
     
+    # Peso e obiettivo
+    height_cm = db.Column(db.Integer)
+    sex = db.Column(db.String(1))                          # 'm' o 'f' (serve per il metabolismo basale)
+    weight_goal_kg = db.Column(db.Float)
+    goal_date = db.Column(db.Date)
+    goal_rate = db.Column(db.Float)                        # kg a settimana scelti (sempre limitati dal tetto di sicurezza)
+    
     # Timestamps
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -295,6 +302,19 @@ class WeeklyCheck(db.Model):
         """Salva answers da dict"""
         import json
         self.answers = json.dumps(answers_dict)
+
+
+class WeightEntry(db.Model):
+    """Peso registrato (una pesata al giorno)"""
+    __tablename__ = 'weight_entries'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    date = db.Column(db.Date, nullable=False)
+    weight_kg = db.Column(db.Float, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    
+    __table_args__ = (db.UniqueConstraint('user_id', 'date', name='unique_weight_user_date'),)
 
 
 class FoodEntry(db.Model):

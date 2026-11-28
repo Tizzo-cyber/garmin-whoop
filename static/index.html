@@ -555,7 +555,7 @@
                         
                         <div className="max-w-4xl mx-auto p-4">
                             <div className="quick-row scrollbar-hide">
-                                {[['stats', '📅', 'Stats'], ['trend', '📈', 'Trend'], ['activities', '🏃', 'Attività']].map(([id, ic, lb]) => (
+                                {[['weight', '⚖️', 'Peso'], ['stats', '📅', 'Stats'], ['trend', '📈', 'Trend'], ['activities', '🏃', 'Attività']].map(([id, ic, lb]) => (
                                     <button key={id} onClick={() => onNavigate && onNavigate(id)} className="chip-link"><span>{ic}</span>{lb}</button>
                                 ))}
                             </div>
@@ -2575,6 +2575,243 @@
             );
         };
         
+        // ==================== PESO ====================
+
+        const WeightView = () => {
+            const { token, lastSync } = useApp();
+            const [data, setData] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const [kg, setKg] = useState('');
+            const [wDate, setWDate] = useState(new Date().toISOString().split('T')[0]);
+            const [msg, setMsg] = useState('');
+            const [form, setForm] = useState(null);
+            const [range, setRange] = useState(90);
+            const [planMsg, setPlanMsg] = useState('');
+            const canvasRef = useRef(null);
+            const chartRef = useRef(null);
+            const H = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` };
+            const todayStr = new Date().toISOString().split('T')[0];
+            const fmtD = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('it', { day: 'numeric', month: 'short' });
+            const fmtLong = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('it', { day: 'numeric', month: 'long', year: 'numeric' });
+
+            const load = async () => {
+                try {
+                    const res = await fetch(`${API}/api/weight/summary`, { headers: H });
+                    if (res.ok) {
+                        const d = await res.json();
+                        setData(d);
+                        setForm(f => f || { height_cm: d.profile.height_cm || '', sex: d.profile.sex || '', goal_kg: d.profile.goal_kg || '', goal_date: d.profile.goal_date || '', goal_rate: d.profile.goal_rate || '' });
+                    }
+                } catch {}
+                setLoading(false);
+            };
+            useEffect(() => { load(); }, [lastSync]);
+
+            const addWeight = async () => {
+                setMsg('');
+                const v = parseFloat(String(kg).replace(',', '.'));
+                if (!v) { setMsg('Scrivi il peso, per esempio 72,4'); return; }
+                try {
+                    const res = await fetch(`${API}/api/weight`, { method: 'POST', headers: H, body: JSON.stringify({ weight_kg: v, date: wDate }) });
+                    const d = await res.json();
+                    if (!res.ok) { setMsg(d.error || 'Errore'); return; }
+                    setKg(''); setMsg('Salvato ✓'); load();
+                } catch { setMsg('Errore di connessione'); }
+            };
+            const importGarmin = async () => {
+                setMsg('Leggo da Garmin...');
+                try {
+                    const res = await fetch(`${API}/api/weight/import-garmin`, { method: 'POST', headers: H });
+                    const r = await res.json();
+                    if (!res.ok) { setMsg(r.error || 'Errore'); return; }
+                    const got = [];
+                    if (r.height_cm) got.push(`altezza ${r.height_cm} cm`);
+                    if (r.sex) got.push(r.sex === 'm' ? 'sesso: uomo' : 'sesso: donna');
+                    if (r.birth_year) got.push(`anno di nascita ${r.birth_year}`);
+                    if (r.weights_added) got.push(`${r.weights_added} pesate`);
+                    setMsg(got.length ? `Importato da Garmin: ${got.join(', ')} ✓` : ((r.notes && r.notes[0]) || 'Niente di nuovo da importare'));
+                    setForm(null); load();
+                } catch { setMsg('Errore di connessione'); }
+            };
+            const delEntry = async (id) => { try { await fetch(`${API}/api/weight/${id}`, { method: 'DELETE', headers: H }); } catch {} load(); };
+
+            const saveGoal = async () => {
+                setPlanMsg('');
+                try {
+                    const body = { height_cm: form.height_cm || 0, sex: form.sex, goal_kg: form.goal_kg || 0, goal_date: form.goal_date || '', goal_rate: form.goal_rate || 0 };
+                    const res = await fetch(`${API}/api/weight/profile`, { method: 'PUT', headers: H, body: JSON.stringify(body) });
+                    if (res.ok) { setData(await res.json()); setPlanMsg('Piano aggiornato'); } else setPlanMsg('Errore nel salvataggio');
+                } catch { setPlanMsg('Errore di connessione'); }
+            };
+            const applyPlan = async () => {
+                setPlanMsg('');
+                try {
+                    const res = await fetch(`${API}/api/weight/apply-plan`, { method: 'POST', headers: H });
+                    const d = await res.json();
+                    setPlanMsg(res.ok ? `Fatto ✓ Obiettivi del Food: ${d.calories} kcal, ${d.protein} g proteine` : (d.error || 'Errore'));
+                } catch { setPlanMsg('Errore di connessione'); }
+            };
+
+            // grafico
+            useEffect(() => {
+                if (!data || !data.entries.length || !canvasRef.current || typeof Chart === 'undefined') return;
+                if (chartRef.current) chartRef.current.destroy();
+                const cutoff = range === 0 ? '0000' : new Date(Date.now() - range * 86400000).toISOString().split('T')[0];
+                const rows = data.entries.filter(e => e.date >= cutoff);
+                if (!rows.length) return;
+                const css = getComputedStyle(document.documentElement);
+                const green = css.getPropertyValue('--accent-green').trim() || '#00935F';
+                const muted = css.getPropertyValue('--text-muted').trim() || '#64748B';
+                const grid = css.getPropertyValue('--border').trim() || 'rgba(0,0,0,0.1)';
+                const goal = data.profile.goal_kg;
+                const datasets = [
+                    { label: 'Pesata', data: rows.map(r => r.weight), showLine: false, borderColor: muted, backgroundColor: muted, pointRadius: 3, order: 3 },
+                    { label: 'Tendenza', data: rows.map(r => r.trend), borderColor: green, backgroundColor: green, borderWidth: 3, pointRadius: 0, tension: 0.3, order: 1 }
+                ];
+                if (goal) datasets.push({ label: 'Obiettivo', data: rows.map(() => goal), borderColor: muted, borderDash: [6, 5], borderWidth: 2, pointRadius: 0, order: 2 });
+                const all = rows.flatMap(r => [r.weight, r.trend]).concat(goal ? [goal] : []);
+                chartRef.current = new Chart(canvasRef.current, {
+                    type: 'line',
+                    data: { labels: rows.map(r => fmtD(r.date)), datasets },
+                    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
+                        scales: { x: { ticks: { color: muted, maxRotation: 0, autoSkip: true, maxTicksLimit: 6 }, grid: { display: false } },
+                                  y: { min: Math.floor(Math.min(...all) - 1), max: Math.ceil(Math.max(...all) + 1), ticks: { color: muted }, grid: { color: grid } } } }
+                });
+                return () => { if (chartRef.current) { chartRef.current.destroy(); chartRef.current = null; } };
+            }, [data, range]);
+
+            if (loading) return <Loading text="Carico il peso..." />;
+            const d = data || { entries: [], profile: {}, alerts: [] };
+            const plan = d.plan;
+            const cap = plan && plan.cap_kg_week ? plan.cap_kg_week : 0.5;
+            const sliderVal = form && form.goal_rate ? form.goal_rate : (plan && plan.rate_kg_week) || Math.round(cap * 66) / 100;
+            const sign = (v) => v == null ? '–' : (v > 0 ? '+' : '') + v.toFixed(1);
+
+            return (
+                <div className="h-full flex flex-col">
+                    <ViewHeader title="Peso" />
+                    <div className="flex-1 overflow-y-auto" style={{ paddingBottom: 'calc(80px + var(--safe-bottom))' }}>
+                        <div className="max-w-2xl mx-auto p-4 space-y-4">
+
+                            <div className="glass p-4">
+                                <div className="text-sm font-semibold mb-2">Pesata</div>
+                                <div className="flex gap-2">
+                                    <input type="text" inputMode="decimal" value={kg} onChange={e => setKg(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addWeight(); }} placeholder="es. 72,4" className="input-modern flex-1 min-w-0 px-4 py-3" />
+                                    <input type="date" value={wDate} max={todayStr} onChange={e => setWDate(e.target.value)} className="input-modern px-2 py-3 text-sm" />
+                                </div>
+                                <button onClick={addWeight} className="w-full btn-primary py-3 rounded-xl mt-3">Salva peso</button>
+                                <button onClick={importGarmin} className="w-full btn-ghost py-2 rounded-xl mt-2 text-sm">⌚ Importa da Garmin (altezza, sesso, pesate)</button>
+                                {msg && <p className="text-xs text-center mt-2 text-[var(--text-secondary)]">{msg}</p>}
+                                <p className="text-xs text-[var(--text-muted)] mt-2">Meglio al mattino, a digiuno, sempre con la stessa bilancia. Conta la tendenza, non il singolo giorno.</p>
+                            </div>
+
+                            {d.alerts.map((a, i) => <div key={i} className="sync-banner" style={{ display: 'block' }}>⚠️ {a}</div>)}
+
+                            {d.entries.length === 0 ? (
+                                <div className="glass p-6 text-center text-[var(--text-muted)]">Inserisci la prima pesata per vedere grafico, tendenza e previsione.</div>
+                            ) : (
+                                <>
+                                    <div className="today-grid">
+                                        <div className="today-tile" style={{ '--tile-color': 'var(--accent-green)' }}>
+                                            <div className="today-label">Peso</div>
+                                            <div className="today-value">{d.trend_kg.toFixed(1)}<span className="today-unit">kg</span></div>
+                                            <div className="today-sub">ultima {d.latest} kg</div>
+                                        </div>
+                                        <div className="today-tile" style={{ '--tile-color': 'var(--accent-blue)' }}>
+                                            <div className="today-label">7 giorni</div>
+                                            <div className="today-value">{sign(d.change_7d)}<span className="today-unit">kg</span></div>
+                                            <div className="today-sub">28 gg: {sign(d.change_28d)} kg</div>
+                                        </div>
+                                        <div className="today-tile" style={{ '--tile-color': 'var(--accent-orange)' }}>
+                                            <div className="today-label">Ritmo</div>
+                                            <div className="today-value">{d.rate_kg_week == null ? '–' : sign(d.rate_kg_week)}<span className="today-unit">/sett</span></div>
+                                            <div className="today-sub">{d.rate_kg_week == null ? 'servono più pesate' : `${d.rate_pct > 0 ? '+' : ''}${d.rate_pct}% a settimana`}</div>
+                                        </div>
+                                    </div>
+
+                                    <div className="glass p-4">
+                                        <div className="flex items-center justify-between mb-2">
+                                            <div className="text-sm font-semibold">Andamento</div>
+                                            <div className="flex gap-1">
+                                                {[[30, '1M'], [90, '3M'], [180, '6M'], [0, 'Tutto']].map(([v, lb]) => (
+                                                    <button key={v} onClick={() => setRange(v)} className={`px-3 py-1 rounded-lg text-xs font-semibold border ${range === v ? 'border-[var(--accent-green)] text-[var(--accent-green)] bg-[var(--accent-green-dim)]' : 'border-[var(--border)] text-[var(--text-muted)]'}`}>{lb}</button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div style={{ height: 220 }}><canvas ref={canvasRef}></canvas></div>
+                                        <div className="text-xs text-[var(--text-muted)] mt-2">Punti = pesate. Linea verde = tendenza (toglie acqua e sale).{d.profile.goal_kg ? ' Tratteggio = obiettivo.' : ''}</div>
+                                    </div>
+                                </>
+                            )}
+
+                            {d.prediction && (
+                                <div className="glass p-4">
+                                    <div className="text-sm font-semibold mb-1">🔮 Previsione</div>
+                                    {d.prediction.date ? (
+                                        <p className="text-sm text-[var(--text-secondary)]">Al ritmo reale degli ultimi giorni arrivi a <b>{d.profile.goal_kg} kg</b> verso il <b>{fmtLong(d.prediction.date)}</b> (fra {fmtD(d.prediction.date_early)} e {fmtD(d.prediction.date_late)}), cioè fra circa {Math.round(d.prediction.weeks)} settimane. È una stima: il peso oscilla.</p>
+                                    ) : <p className="text-sm text-[var(--text-secondary)]">{d.prediction.note}</p>}
+                                </div>
+                            )}
+
+                            <div className="glass p-4 space-y-3">
+                                <div className="text-sm font-semibold">🎯 Obiettivo e piano</div>
+                                {form && (
+                                    <>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <label className="text-xs text-[var(--text-muted)]">Altezza (cm)<input type="number" value={form.height_cm} onChange={e => setForm({ ...form, height_cm: e.target.value })} className="input-modern w-full px-3 py-2 mt-1 text-base" placeholder="175" /></label>
+                                            <div className="text-xs text-[var(--text-muted)]">Sesso (per il metabolismo)
+                                                <div className="grid grid-cols-2 gap-2 mt-1">
+                                                    {[['m', 'Uomo'], ['f', 'Donna']].map(([id, lb]) => <button key={id} onClick={() => setForm({ ...form, sex: id })} className={`py-2 rounded-xl text-sm font-semibold border ${form.sex === id ? 'border-[var(--accent-green)] bg-[var(--accent-green-dim)] text-[var(--accent-green)]' : 'border-[var(--border)] text-[var(--text-secondary)]'}`}>{lb}</button>)}
+                                                </div>
+                                            </div>
+                                            <label className="text-xs text-[var(--text-muted)]">Peso obiettivo (kg)<input type="text" inputMode="decimal" value={form.goal_kg} onChange={e => setForm({ ...form, goal_kg: e.target.value.replace(',', '.') })} className="input-modern w-full px-3 py-2 mt-1 text-base" placeholder="68" /></label>
+                                            <label className="text-xs text-[var(--text-muted)]">Entro il (facoltativo)<input type="date" value={form.goal_date} min={todayStr} onChange={e => setForm({ ...form, goal_date: e.target.value })} className="input-modern w-full px-3 py-2 mt-1 text-sm" /></label>
+                                        </div>
+                                        <div>
+                                            <div className="flex justify-between text-xs text-[var(--text-muted)]"><span>Ritmo scelto</span><span><b>{Number(sliderVal).toFixed(2)} kg/sett</b> · massimo sicuro {cap.toFixed(2)}</span></div>
+                                            <input type="range" min="0.05" max={cap} step="0.05" value={Math.min(sliderVal, cap)} onChange={e => setForm({ ...form, goal_rate: parseFloat(e.target.value) })} className="w-full" />
+                                            <div className="text-xs text-[var(--text-muted)]">Più lento è più facile da mantenere e protegge il muscolo.</div>
+                                        </div>
+                                        <button onClick={saveGoal} className="w-full btn-primary py-3 rounded-xl">Calcola il piano</button>
+                                    </>
+                                )}
+                                {plan && (plan.warnings || []).map((w, i) => <div key={i} className="sync-banner" style={{ display: 'block', margin: 0 }}>⚠️ {w}</div>)}
+                                {plan && plan.suggested_goal_kg && <button onClick={() => { setForm({ ...form, goal_kg: plan.suggested_goal_kg }); }} className="btn-ghost w-full py-2 rounded-xl text-sm">Usa {plan.suggested_goal_kg} kg come obiettivo</button>}
+                                {plan && plan.ok && (
+                                    <div className="space-y-2">
+                                        <div className="grid grid-cols-4 gap-2 text-center">
+                                            {[['kcal', plan.calories, 'var(--accent-green)'], ['Proteine', plan.protein + ' g', 'var(--accent-blue)'], ['Carbo', plan.carbs + ' g', 'var(--accent-orange)'], ['Grassi', plan.fat + ' g', 'var(--accent-red)']].map(([lb, v, c]) => (
+                                                <div key={lb} className="rounded-xl p-2" style={{ background: 'var(--bg-elevated)' }}><div className="text-lg font-bold" style={{ color: c }}>{v}</div><div className="text-xs text-[var(--text-muted)]">{lb}</div></div>
+                                            ))}
+                                        </div>
+                                        <p className="text-xs text-[var(--text-muted)]">Fabbisogno stimato {plan.tdee} kcal ({plan.tdee_source === 'garmin' ? 'dal tuo Garmin, ultimi 14 giorni' : 'formula: aggiungi il Garmin per renderlo preciso'}). Ritmo del piano: {plan.rate_kg_week} kg/sett{plan.date_at_plan ? `, obiettivo verso il ${fmtLong(plan.date_at_plan)}` : ''}.</p>
+                                        <button onClick={applyPlan} className="w-full btn-ghost py-3 rounded-xl font-semibold">Usa come obiettivi del Food</button>
+                                    </div>
+                                )}
+                                {planMsg && <p className="text-xs text-center text-[var(--text-secondary)]">{planMsg}</p>}
+                                <p className="text-xs text-[var(--text-muted)]">Limiti di sicurezza: massimo 0,75% del peso a settimana, deficit mai oltre il 20% del fabbisogno, calorie mai sotto il minimo, nessun obiettivo sotto BMI 19. Non è un consiglio medico: con patologie, gravidanza o storia di disturbi alimentari parlane con il medico.</p>
+                            </div>
+
+                            {d.entries.length > 0 && (
+                                <div className="glass overflow-hidden">
+                                    <div className="p-3 border-b border-[var(--border)] text-sm font-semibold">Ultime pesate</div>
+                                    <div className="divide-y divide-[var(--border)]">
+                                        {d.entries.slice(-10).reverse().map(e => (
+                                            <div key={e.id} className="p-3 flex items-center justify-between">
+                                                <span className="text-sm text-[var(--text-secondary)]">{fmtLong(e.date)}</span>
+                                                <span className="font-bold">{e.weight} kg</span>
+                                                <button onClick={() => delEntry(e.id)} className="w-8 h-8 rounded-lg text-[var(--accent-red)]" aria-label="Elimina">✕</button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
         // ==================== ACTIVITY VIEW ====================
         
         const ActivityView = () => {
@@ -3042,6 +3279,7 @@
                 { id: 'data', icon: '📊', label: 'Home' },
                 { id: 'stats', icon: '📅', label: 'Stats' },
                 { id: 'food', icon: '🍽️', label: 'Food' },
+                { id: 'weight', icon: '⚖️', label: 'Peso' },
                 { id: 'sensei', icon: '🥋', label: 'Sensei', accent: 'sensei' },
                 { id: 'sakura', icon: '🌸', label: 'Sakura', accent: 'sakura' },
                 { id: 'lou', icon: '🧠', label: 'Lou', accent: 'lou' },
@@ -3094,6 +3332,7 @@
                             {tab === 'sensei' && <ChatView coach="sensei" initialMessage={initialMessage} onMessageSent={() => setInitialMessage(null)} />}
                             {tab === 'sakura' && <ChatView coach="sakura" initialMessage={initialMessage} onMessageSent={() => setInitialMessage(null)} />}
                             {tab === 'lou' && <ChatView coach="lou" initialMessage={initialMessage} onMessageSent={() => setInitialMessage(null)} />}
+                            {tab === 'weight' && <WeightView />}
                             {tab === 'trend' && <TrendView />}
                             {tab === 'activities' && <ActivityView />}
                             {tab === 'profile' && <ProfileView onLogout={onLogout} />}

@@ -17,7 +17,7 @@ import math
 import requests
 
 from config import Config
-from app.models import db, User, DailyMetric, Activity, SyncLog, ChatMessage, UserMemory, FatigueLog, WeeklyCheck, FoodEntry, GymProfile, WorkoutProgram, WorkoutDay, ProgramExercise, ExerciseLog, WorkoutSession, GymWeeklyReport
+from app.models import WeightEntry, db, User, DailyMetric, Activity, SyncLog, ChatMessage, UserMemory, FatigueLog, WeeklyCheck, FoodEntry, GymProfile, WorkoutProgram, WorkoutDay, ProgramExercise, ExerciseLog, WorkoutSession, GymWeeklyReport
 from app.exercises import EXERCISES, get_exercises_for_ui, get_exercise_by_id, select_exercises_for_day, get_exercises_for_muscle
 from app.garmin_sync import GarminSyncService
 
@@ -50,6 +50,11 @@ def create_app():
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS fat_goal INTEGER DEFAULT 70",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS diet VARCHAR(20) DEFAULT 'omnivore'",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS food_restrictions TEXT",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS height_cm INTEGER",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS sex VARCHAR(1)",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS weight_goal_kg FLOAT",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS goal_date DATE",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS goal_rate FLOAT",
                 # Cycle tracking (Dr. Stacy Sims)
                 "ALTER TABLE gym_profiles ADD COLUMN IF NOT EXISTS track_cycle BOOLEAN DEFAULT FALSE",
                 "ALTER TABLE gym_profiles ADD COLUMN IF NOT EXISTS cycle_length INTEGER DEFAULT 28",
@@ -2491,7 +2496,7 @@ Costruisci e aggiorni nel tempo un profilo di {name} (temi, punti di forza, sche
             traceback.print_exc()
             return None, None, f'Errore prompt: {str(e)}'
 
-        messages = [{"role": "system", "content": system_prompt + _diet_rule(current_user)}]
+        messages = [{"role": "system", "content": system_prompt + _diet_rule(current_user) + _weight_note(current_user)}]
         messages += [{"role": m.role, "content": m.content} for m in history]
         messages.append({"role": "user", "content": msg})
 
@@ -2785,7 +2790,7 @@ ANALIZZA E RISPONDI IN ITALIANO. Struttura la risposta cosi:
 💡 **RACCOMANDAZIONI**
 (3-5 azioni concrete e specifiche, includi consigli nutrizionali)
 
-Sii specifico, cita numeri esatti, evita generalita. Parla come uno scienziato entusiasta!{_diet_rule(current_user)}"""
+Sii specifico, cita numeri esatti, evita generalita. Parla come uno scienziato entusiasta!{_diet_rule(current_user)}{_weight_note(current_user)}"""
 
             # Chiama GPT-4o per analisi profonda (più affidabile di GPT-5 per questo task)
             full_prompt = f"""RUOLO: Sei Dr. Data, scienziato dei dati biometrici. Analizzi pattern complessi con entusiasmo scientifico, spiegando le correlazioni in modo accessibile ma rigoroso. Fai parte del Performance Lab insieme a Dr. Sensei e Dr. Sakura.
@@ -3795,6 +3800,370 @@ Rispondi SOLO con JSON, niente altro:
             'dates': sorted(by_date.keys(), reverse=True)
         })
     
+    # ========== PESO: registro, tendenza, obiettivo e piano con limiti di sicurezza ==========
+
+    # Limiti prudenti (NON estremi). Non si possono superare da interfaccia.
+    W_LOSE_DEFAULT_PCT = 0.005      # 0,5% del peso a settimana
+    W_LOSE_MAX_PCT = 0.0075         # tetto: 0,75% a settimana (~0,5 kg per 70 kg)
+    W_ALERT_PCT = 0.010             # oltre l'1% osservato: avviso
+    W_GAIN_DEFAULT_PCT = 0.0015
+    W_GAIN_MAX_PCT = 0.0025
+    W_MAX_DEFICIT_PCT = 0.20        # mai piu' del 20% sotto il fabbisogno
+    W_MIN_BMI_GOAL = 19.0           # nessun obiettivo sotto BMI 19
+    W_MIN_KCAL = {'m': 1500, 'f': 1200}
+
+    def _weight_rows(user_id, days=400):
+        since = date.today() - timedelta(days=days)
+        return WeightEntry.query.filter(WeightEntry.user_id == user_id, WeightEntry.date >= since) \
+            .order_by(WeightEntry.date).all()
+
+    def _trend_values(rows):
+        """Media esponenziale: toglie il rumore di acqua e sale."""
+        out, t = [], None
+        for r in rows:
+            t = r.weight_kg if t is None else t + 0.25 * (r.weight_kg - t)
+            out.append(round(t, 2))
+        return out
+
+    def _observed_rate(rows, window=28):
+        """kg/settimana (regressione lineare sugli ultimi giorni) e relativo errore. None se dati insufficienti."""
+        cutoff = date.today() - timedelta(days=window)
+        pts = [(r.date.toordinal(), r.weight_kg) for r in rows if r.date >= cutoff]
+        if len(pts) < 4 or (pts[-1][0] - pts[0][0]) < 10:
+            return None, None
+        n = len(pts)
+        mx = sum(x for x, _ in pts) / n
+        my = sum(y for _, y in pts) / n
+        sxx = sum((x - mx) ** 2 for x, _ in pts)
+        if sxx == 0:
+            return None, None
+        slope = sum((x - mx) * (y - my) for x, y in pts) / sxx
+        resid = sum((y - (my + slope * (x - mx))) ** 2 for x, y in pts)
+        se = ((resid / (n - 2)) / sxx) ** 0.5 if n > 2 else None
+        return slope * 7, (se * 7 if se is not None else None)
+
+    def _bmr(user, weight):
+        """Mifflin-St Jeor. None se mancano altezza, sesso o anno di nascita."""
+        if not (user.height_cm and user.sex in ('m', 'f') and user.birth_year):
+            return None
+        age = datetime.now().year - user.birth_year
+        base = 10 * weight + 6.25 * user.height_cm - 5 * age
+        return base + 5 if user.sex == 'm' else base - 161
+
+    def _tdee(user, weight):
+        """Fabbisogno: preferisce il dato reale di Garmin (media ultimi 14 giorni, oggi escluso)."""
+        since = date.today() - timedelta(days=14)
+        vals = [m.total_calories for m in DailyMetric.query.filter(
+            DailyMetric.user_id == user.id, DailyMetric.date >= since, DailyMetric.date < date.today()).all()
+            if m.total_calories and m.total_calories > 1000]
+        if len(vals) >= 5:
+            return round(sum(vals) / len(vals)), 'garmin'
+        b = _bmr(user, weight)
+        if b:
+            return round(b * 1.45), 'stima'
+        return None, None
+
+    def _weight_plan(user, w):
+        """Piano calorie/proteine verso l'obiettivo, sempre dentro i limiti di sicurezza."""
+        plan = {'ok': False, 'warnings': [], 'cap_kg_week': round(w * W_LOSE_MAX_PCT, 2)}
+        goal = user.weight_goal_kg
+        if not goal:
+            return plan
+        if user.birth_year and (datetime.now().year - user.birth_year) < 18:
+            plan['warnings'].append("Sotto i 18 anni non propongo piani di dimagrimento: parlane con il medico o il pediatra.")
+            plan['blocked'] = True
+            return plan
+        h = user.height_cm
+        bmi = w / ((h / 100) ** 2) if h else None
+        direction = 'lose' if goal < w - 0.2 else 'gain' if goal > w + 0.2 else 'maintain'
+        plan['direction'] = direction
+        plan['bmi'] = round(bmi, 1) if bmi else None
+
+        if h:
+            min_goal = round(W_MIN_BMI_GOAL * (h / 100) ** 2, 1)
+            plan['min_goal_kg'] = min_goal
+            if goal < min_goal:
+                plan['warnings'].append(f"L'obiettivo di {goal:g} kg e' troppo basso per la tua altezza (BMI sotto {W_MIN_BMI_GOAL:g}). Il minimo che propongo e' {min_goal:g} kg.")
+                plan['suggested_goal_kg'] = min_goal
+                plan['blocked'] = True
+                return plan
+        if direction == 'lose' and bmi is not None and bmi < 18.5:
+            plan['warnings'].append("Il tuo peso e' gia' basso: non propongo un piano di dimagrimento. Se vuoi, parlane con il medico.")
+            plan['blocked'] = True
+            return plan
+
+        cap_pct = W_LOSE_MAX_PCT if direction == 'lose' else W_GAIN_MAX_PCT
+        def_pct = W_LOSE_DEFAULT_PCT if direction == 'lose' else W_GAIN_DEFAULT_PCT
+        cap = w * cap_pct
+        plan['cap_kg_week'] = round(cap, 2)
+        rate = user.goal_rate if user.goal_rate else w * def_pct
+        if direction == 'maintain':
+            rate = 0
+        elif rate > cap:
+            rate = cap
+            plan['warnings'].append(f"Ho limitato il ritmo a {cap:.2f} kg a settimana: oltre non e' sicuro.")
+
+        if user.goal_date and direction != 'maintain':
+            weeks = max(0.1, (user.goal_date - date.today()).days / 7)
+            needed = abs(w - goal) / weeks
+            if needed > cap:
+                earliest = date.today() + timedelta(days=round(abs(w - goal) / cap * 7))
+                plan['warnings'].append(f"Entro il {user.goal_date.strftime('%d/%m/%Y')} servirebbero {needed:.2f} kg a settimana: troppo. "
+                                        f"La data piu' vicina sicura e' circa il {earliest.strftime('%d/%m/%Y')}.")
+                plan['earliest_date'] = earliest.isoformat()
+                rate = cap
+            else:
+                rate = needed
+
+        tdee, src = _tdee(user, w)
+        if not tdee:
+            plan['warnings'].append("Per calcolare le calorie servono altezza, sesso e anno di nascita (Profilo).")
+            plan['rate_kg_week'] = round(rate, 2)
+            return plan
+
+        bmr = _bmr(user, w)
+        delta = rate * 7700 / 7
+        if direction == 'lose':
+            floor = max(bmr or 0, W_MIN_KCAL.get(user.sex, 1500))
+            target = max(tdee - delta, floor, tdee * (1 - W_MAX_DEFICIT_PCT))
+            rate_eff = (tdee - target) * 7 / 7700
+            if rate_eff < rate - 0.02:
+                plan['warnings'].append("Per restare sicuro il deficit e' limitato: il calo reale sara' piu' lento del ritmo richiesto.")
+        elif direction == 'gain':
+            target = tdee + delta
+            rate_eff = (target - tdee) * 7 / 7700
+        else:
+            target, rate_eff = tdee, 0.0
+        target = round(target / 10) * 10
+
+        coef = 1.5 if direction == 'maintain' else 1.8
+        protein = round(min(w * coef, w * 2.0))
+        fat = round(max(w * 0.7, 0.25 * target / 9))
+        carbs = max(50, round((target - 4 * protein - 9 * fat) / 4))
+
+        plan.update({
+            'ok': True, 'tdee': tdee, 'tdee_source': src, 'calories': int(target),
+            'protein': protein, 'fat': fat, 'carbs': carbs,
+            'rate_kg_week': round(rate_eff, 2), 'rate_pct': round(rate_eff / w * 100, 2),
+            'weeks_to_goal': round(abs(w - goal) / rate_eff, 1) if rate_eff > 0.01 else None,
+        })
+        if plan['weeks_to_goal']:
+            plan['date_at_plan'] = (date.today() + timedelta(days=round(plan['weeks_to_goal'] * 7))).isoformat()
+        return plan
+
+    def _weight_summary(user):
+        rows = _weight_rows(user.id)
+        trend = _trend_values(rows)
+        out = {
+            'entries': [{'id': r.id, 'date': r.date.isoformat(), 'weight': r.weight_kg, 'trend': trend[i]} for i, r in enumerate(rows)],
+            'profile': {'height_cm': user.height_cm, 'sex': user.sex, 'goal_kg': user.weight_goal_kg,
+                        'goal_date': user.goal_date.isoformat() if user.goal_date else None, 'goal_rate': user.goal_rate},
+            'alerts': [], 'plan': None, 'prediction': None
+        }
+        if not rows:
+            return out
+        w = trend[-1]
+        out['latest'] = rows[-1].weight_kg
+        out['trend_kg'] = w
+        rate, se = _observed_rate(rows)
+        out['rate_kg_week'] = round(rate, 2) if rate is not None else None
+        out['rate_pct'] = round(rate / w * 100, 2) if rate is not None else None
+        def change(days):
+            old = [r for r in rows if r.date <= date.today() - timedelta(days=days)]
+            return round(w - trend[rows.index(old[-1])], 2) if old else None
+        out['change_7d'] = change(7)
+        out['change_28d'] = change(28)
+
+        if rate is not None and rate < -W_ALERT_PCT * w:
+            out['alerts'].append(f"Stai perdendo circa {abs(rate):.2f} kg a settimana ({abs(rate) / w * 100:.1f}%): e' troppo in fretta. "
+                                 "Aumenta un po' le calorie e le proteine per non perdere muscolo.")
+        h = user.height_cm
+        if h and w / ((h / 100) ** 2) < 18.5:
+            out['alerts'].append("Il tuo BMI e' sotto 18,5: meglio non perdere altro peso. Parlane con il medico.")
+
+        if user.weight_goal_kg:
+            plan = _weight_plan(user, w)
+            out['plan'] = plan
+            goal = user.weight_goal_kg
+            # previsione sul ritmo REALE osservato
+            if plan.get('blocked'):
+                pass   # obiettivo non sicuro: nessuna previsione verso quel peso
+            elif rate is not None and abs(rate) > 0.02 and ((goal < w and rate < 0) or (goal > w and rate > 0)):
+                weeks = abs(w - goal) / abs(rate)
+                spread = (1.5 * se / abs(rate)) if (se and abs(rate) > 0) else 0.25
+                spread = min(max(spread, 0.15), 0.6)
+                out['prediction'] = {
+                    'weeks': round(weeks, 1),
+                    'date': (date.today() + timedelta(days=round(weeks * 7))).isoformat(),
+                    'date_early': (date.today() + timedelta(days=round(weeks * (1 - spread) * 7))).isoformat(),
+                    'date_late': (date.today() + timedelta(days=round(weeks * (1 + spread) * 7))).isoformat(),
+                }
+            elif rate is not None and abs(w - goal) > 0.3:
+                out['prediction'] = {'weeks': None, 'note': "Al ritmo attuale non ti stai avvicinando all'obiettivo."}
+        return out
+
+    def _weight_note(user):
+        """Riga di contesto + regole di sicurezza per i coach."""
+        rows = _weight_rows(user.id, 120)
+        if not rows:
+            return ""
+        w = _trend_values(rows)[-1]
+        rate, _ = _observed_rate(rows)
+        parts = [f"PESO: {w:.1f} kg (tendenza)"]
+        if rate is not None:
+            parts.append(f"variazione {rate:+.2f} kg/settimana")
+        if user.weight_goal_kg:
+            parts.append(f"obiettivo {user.weight_goal_kg:g} kg")
+            plan = _weight_plan(user, w)
+            if plan.get('ok'):
+                parts.append(f"piano {plan['calories']} kcal e {plan['protein']} g di proteine al giorno")
+        return ("\n\n--- PESO ---\n" + " | ".join(parts) +
+                "\nREGOLE DI SICUREZZA SUL PESO: non spingere mai a perdere peso piu' in fretta dello 0,75% a settimana, "
+                "mai diete estreme, digiuni o scorciatoie. Se l'utente e' ossessivo con il peso, salta pasti o parla di punirsi col cibo, "
+                "rispondi con calore e suggerisci di parlarne con un medico o uno psicologo. Dr.ssa Lou e' il coach giusto per questi temi.")
+
+    @app.route('/api/weight/summary', methods=['GET'])
+    @token_required
+    def weight_summary(current_user):
+        return jsonify(_weight_summary(current_user))
+
+    @app.route('/api/weight', methods=['POST'])
+    @token_required
+    def weight_add(current_user):
+        data = request.get_json() or {}
+        try:
+            kg = float(str(data.get('weight_kg')).replace(',', '.'))
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Peso non valido'}), 400
+        if not (30 <= kg <= 300):
+            return jsonify({'error': 'Il peso deve essere fra 30 e 300 kg'}), 400
+        d = date.today()
+        if data.get('date'):
+            try:
+                d = datetime.strptime(data['date'], '%Y-%m-%d').date()
+            except Exception:
+                pass
+        if d > date.today():
+            return jsonify({'error': 'La data non puo\' essere nel futuro'}), 400
+        row = WeightEntry.query.filter_by(user_id=current_user.id, date=d).first()
+        if row:
+            row.weight_kg = round(kg, 1)
+        else:
+            db.session.add(WeightEntry(user_id=current_user.id, date=d, weight_kg=round(kg, 1)))
+        db.session.commit()
+        return jsonify({'success': True})
+
+    @app.route('/api/weight/<int:entry_id>', methods=['DELETE'])
+    @token_required
+    def weight_delete(current_user, entry_id):
+        row = WeightEntry.query.filter_by(id=entry_id, user_id=current_user.id).first()
+        if row:
+            db.session.delete(row)
+            db.session.commit()
+        return jsonify({'success': True})
+
+    @app.route('/api/weight/profile', methods=['PUT'])
+    @token_required
+    def weight_profile(current_user):
+        data = request.get_json() or {}
+        if 'height_cm' in data:
+            h = _num(data.get('height_cm'), 0, 250, 0)
+            current_user.height_cm = int(h) if 120 <= h <= 230 else None
+        if data.get('sex') in ('m', 'f'):
+            current_user.sex = data['sex']
+        if 'goal_kg' in data:
+            g = _num(data.get('goal_kg'), 0, 300, 0)
+            current_user.weight_goal_kg = round(g, 1) if 30 <= g <= 300 else None
+        if 'goal_date' in data:
+            try:
+                gd = datetime.strptime(data['goal_date'], '%Y-%m-%d').date() if data.get('goal_date') else None
+            except Exception:
+                gd = None
+            current_user.goal_date = gd if (gd and gd > date.today()) else None
+        if 'goal_rate' in data:
+            r = _num(data.get('goal_rate'), 0, 2, 0)
+            current_user.goal_rate = round(r, 2) if r > 0 else None
+        db.session.commit()
+        return jsonify(_weight_summary(current_user))
+
+    @app.route('/api/weight/import-garmin', methods=['POST'])
+    @token_required
+    def weight_import_garmin(current_user):
+        """Importa da Garmin altezza, sesso, anno di nascita e pesate (bilancia Garmin).
+        Riempie SOLO cio' che manca: non sovrascrive mai dati inseriti a mano."""
+        if not current_user.garmin_email:
+            return jsonify({'error': 'Account Garmin non collegato'}), 400
+        from garminconnect import Garmin
+        try:
+            pw = current_user.get_garmin_password(app.config['ENCRYPTION_KEY'])
+            client = Garmin(current_user.garmin_email, pw)
+            client.login()
+        except Exception as e:
+            return jsonify({'error': f'Login Garmin fallito: {str(e)}'}), 400
+
+        result = {'height_cm': None, 'sex': None, 'birth_year': None, 'weights_added': 0, 'notes': []}
+
+        try:
+            prof = client.get_user_profile() or {}
+            ud = prof.get('userData') if isinstance(prof.get('userData'), dict) else prof
+            h = ud.get('height')
+            if not current_user.height_cm and h:
+                h = float(h)
+                if 120 <= h <= 230:
+                    current_user.height_cm = int(round(h)); result['height_cm'] = current_user.height_cm
+            g = str(ud.get('gender') or '').upper()
+            if not current_user.sex and g in ('MALE', 'FEMALE'):
+                current_user.sex = 'm' if g == 'MALE' else 'f'; result['sex'] = current_user.sex
+            bd = str(ud.get('birthDate') or '')[:4]
+            if not current_user.birth_year and bd.isdigit() and 1900 < int(bd) <= datetime.now().year - 10:
+                current_user.birth_year = int(bd); result['birth_year'] = current_user.birth_year
+        except Exception as e:
+            result['notes'].append('Profilo Garmin non letto')
+            print(f"Garmin profile error: {e}")
+
+        try:
+            start = date.today() - timedelta(days=180)
+            data = client.get_weigh_ins(start.isoformat(), date.today().isoformat()) or {}
+            existing = {r.date for r in _weight_rows(current_user.id, 400)}
+            for day in (data.get('dailyWeightSummaries') or []):
+                try:
+                    d = datetime.strptime(str(day.get('summaryDate'))[:10], '%Y-%m-%d').date()
+                except Exception:
+                    continue
+                latest = day.get('latestWeight') or {}
+                grams = latest.get('weight')
+                if not grams or d in existing or d > date.today():
+                    continue
+                kg = float(grams) / 1000 if float(grams) > 1000 else float(grams)
+                if 30 <= kg <= 300:
+                    db.session.add(WeightEntry(user_id=current_user.id, date=d, weight_kg=round(kg, 1)))
+                    existing.add(d); result['weights_added'] += 1
+            if result['weights_added'] == 0:
+                result['notes'].append('Nessuna nuova pesata trovata su Garmin (serve una bilancia Garmin o pesate inserite in Garmin Connect)')
+        except Exception as e:
+            result['notes'].append('Pesate Garmin non lette')
+            print(f"Garmin weigh-ins error: {e}")
+
+        db.session.commit()
+        return jsonify({'success': True, **result})
+
+    @app.route('/api/weight/apply-plan', methods=['POST'])
+    @token_required
+    def weight_apply_plan(current_user):
+        """Imposta gli obiettivi calorie/macro del Food in base al piano (che e' gia' dentro i limiti di sicurezza)."""
+        rows = _weight_rows(current_user.id, 120)
+        if not rows:
+            return jsonify({'error': 'Inserisci prima il tuo peso'}), 400
+        plan = _weight_plan(current_user, _trend_values(rows)[-1])
+        if not plan.get('ok'):
+            return jsonify({'error': (plan.get('warnings') or ['Piano non disponibile'])[0]}), 400
+        current_user.calorie_goal = plan['calories']
+        current_user.protein_goal = plan['protein']
+        current_user.carbs_goal = plan['carbs']
+        current_user.fat_goal = plan['fat']
+        db.session.commit()
+        return jsonify({'success': True, 'calories': plan['calories'], 'protein': plan['protein'], 'carbs': plan['carbs'], 'fat': plan['fat']})
+
     # ========== FOOD: FOTO PIATTO (visione) + STATISTICHE ==========
 
     _photo_calls = {}  # user_id -> [timestamp] (limite di costo: 60 analisi/ora)
