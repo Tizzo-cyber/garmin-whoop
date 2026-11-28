@@ -3084,11 +3084,13 @@ Rispondi in italiano, in modo diretto e motivante."""
             return jsonify({'error': 'Testo vuoto dopo pulizia'}), 400
         
         # Configurazione voci con istruzioni
+        speed = 1.0
         if coach == 'sensei':
             voice = 'ash'
+            speed = 1.15
             instructions = """Voice Affect: Calm, confident, grounded; embody expertise and trust.
 Tone: Warm, motivating, reassuring; convey genuine support and professionalism.
-Pacing: Measured, steady, natural; pause briefly after key points to let advice sink in.
+Pacing: Fluid, flowing and brisk like a relaxed conversation between friends; no long pauses, never slow or dragging.
 Emotion: Encouraging and supportive; express genuine care for the listener's progress.
 Pronunciation: Clear, precise Italian articulation, natural flow.
 Pauses: Use brief pauses after important recommendations, enhancing clarity and impact."""
@@ -3106,21 +3108,23 @@ Style: ASMR-like whisper, gentle and mesmerizing, almost hypnotic."""
         elif coach == 'lou':
             # Lou - energica e motivante
             voice = 'sage'
+            speed = 1.12
             instructions = """Voice Affect: Warm, calm, attentive; a trusted psychologist who truly listens.
 Tone: Gentle, empathetic, reassuring, never judgmental; professional yet close.
-Pacing: Unhurried and natural, with short pauses after emotional points.
+Pacing: Fluid and flowing, relaxed but not slow; natural conversational speed with only very short pauses.
 Emotion: Genuine care and presence; slightly brighter when celebrating progress.
 Pronunciation: Clear, natural Italian articulation.
 Pauses: Brief pauses before important questions, letting the listener reflect."""
         else:
             # Sakura normale
             voice = 'nova'
+            speed = 1.1
             instructions = """Voice Affect: Soft, gentle, soothing; embody tranquility and warmth.
 Tone: Calm, reassuring, peaceful; convey genuine warmth and serenity.
-Pacing: Slow, deliberate, and unhurried; pause gently after instructions.
+Pacing: Smooth and flowing, relaxed and warm but at a natural conversational speed; never slow or dragging.
 Emotion: Deeply soothing and comforting; express genuine kindness and care.
-Pronunciation: Smooth, soft Italian articulation, slightly elongating vowels.
-Pauses: Use thoughtful pauses, especially between sentences, enhancing relaxation."""
+Pronunciation: Smooth, soft Italian articulation.
+Pauses: Very short pauses between sentences."""
         
         instructions = ITALIAN_VOICE_PREFIX + instructions
         
@@ -3130,7 +3134,8 @@ Pauses: Use thoughtful pauses, especially between sentences, enhancing relaxatio
                 voice=voice,
                 input=clean_text,
                 instructions=instructions,
-                response_format="mp3"
+                response_format="mp3",
+                speed=speed
             )
             
             if data.get('raw'):

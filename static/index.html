@@ -1090,7 +1090,7 @@
                 const plain = text.replace(/\[PAUSA:\d+\]/g, '');
                 let rest = plain.slice(state.spoken);
                 while (true) {
-                    const minLen = state.first ? 18 : 40;
+                    const minLen = state.first ? 18 : 70;
                     const re = /[.!?…]+["”')]*(\s+|$)|\n+/g;
                     let m, cut = -1;
                     while ((m = re.exec(rest))) {
