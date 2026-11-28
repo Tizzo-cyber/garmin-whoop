@@ -305,6 +305,19 @@ class WeeklyCheck(db.Model):
         self.answers = json.dumps(answers_dict)
 
 
+class RelaxSession(db.Model):
+    """Sessioni di relax svolte (respirazione, suoni, ancoraggio, viaggi guidati)"""
+    __tablename__ = 'relax_sessions'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    kind = db.Column(db.String(30), nullable=False)
+    minutes = db.Column(db.Float, default=0)
+    stress_before = db.Column(db.Integer)      # 1-5
+    stress_after = db.Column(db.Integer)       # 1-5
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
 class WeightEntry(db.Model):
     """Peso registrato (una pesata al giorno)"""
     __tablename__ = 'weight_entries'

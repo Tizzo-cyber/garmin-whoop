@@ -17,7 +17,7 @@ import math
 import requests
 
 from config import Config
-from app.models import WeightEntry, db, User, DailyMetric, Activity, SyncLog, ChatMessage, UserMemory, FatigueLog, WeeklyCheck, FoodEntry, GymProfile, WorkoutProgram, WorkoutDay, ProgramExercise, ExerciseLog, WorkoutSession, GymWeeklyReport
+from app.models import RelaxSession, WeightEntry, db, User, DailyMetric, Activity, SyncLog, ChatMessage, UserMemory, FatigueLog, WeeklyCheck, FoodEntry, GymProfile, WorkoutProgram, WorkoutDay, ProgramExercise, ExerciseLog, WorkoutSession, GymWeeklyReport
 from app.exercises import EXERCISES, get_exercises_for_ui, get_exercise_by_id, select_exercises_for_day, get_exercises_for_muscle
 from app.garmin_sync import GarminSyncService
 
@@ -2497,7 +2497,7 @@ Costruisci e aggiorni nel tempo un profilo di {name} (temi, punti di forza, sche
             traceback.print_exc()
             return None, None, f'Errore prompt: {str(e)}'
 
-        messages = [{"role": "system", "content": system_prompt + _diet_rule(current_user) + _weight_note(current_user)}]
+        messages = [{"role": "system", "content": system_prompt + _diet_rule(current_user) + _weight_note(current_user) + _relax_note(current_user, coach)}]
         messages += [{"role": m.role, "content": m.content} for m in history]
         messages.append({"role": "user", "content": msg})
 
@@ -3131,6 +3131,15 @@ Pacing: Fluid, flowing and brisk like a relaxed conversation between friends; no
 Emotion: Encouraging and supportive; express genuine care for the listener's progress.
 Pronunciation: Clear, precise Italian articulation, natural flow.
 Pauses: Use brief pauses after important recommendations, enhancing clarity and impact."""
+        elif coach == 'sakura' and data.get('style') == 'hypnosis':
+            voice = 'sage'
+            speed = 0.92
+            instructions = """Voice Affect: Warm, calm, steady and gently hypnotic; a trusted guide leading a relaxation.
+Tone: Soothing, neutral and kind; no whispering and nothing seductive, just a slow, deep, comforting voice.
+Pacing: Slow and rhythmic, slightly slower toward the end of each phrase; long natural pauses.
+Emotion: Calm presence and safety.
+Pronunciation: Clear, soft Italian articulation; lengthen the last word of calming phrases.
+Pauses: Generous pauses between phrases."""
         elif coach == 'sakura' and is_meditation:
             # MODALITÀ MEDITAZIONE - voce sussurrata, lenta, intima
             voice = 'nova'
@@ -4242,6 +4251,75 @@ Rispondi SOLO con JSON, niente altro:
         current_user.auto_plan = True
         db.session.commit()
         return jsonify({'success': True, 'calories': plan['calories'], 'protein': plan['protein'], 'carbs': plan['carbs'], 'fat': plan['fat']})
+
+    # ========== RELAX (Sakura): sessioni, statistiche, contesto ==========
+
+    RELAX_KINDS = ('calma', 'box', 'sonno', 'suoni', 'ancoraggio', 'viaggio')
+
+    def _relax_stats(user_id):
+        since = datetime.utcnow() - timedelta(days=7)
+        rows = RelaxSession.query.filter(RelaxSession.user_id == user_id, RelaxSession.created_at >= since).all()
+        deltas = [r.stress_before - r.stress_after for r in rows if r.stress_before and r.stress_after]
+        return {
+            'count': len(rows),
+            'minutes': round(sum(r.minutes or 0 for r in rows)),
+            'avg_delta': round(sum(deltas) / len(deltas), 1) if deltas else None,
+            'avg_before': round(sum(r.stress_before for r in rows if r.stress_before) / max(1, len([r for r in rows if r.stress_before])), 1) if any(r.stress_before for r in rows) else None,
+            'avg_after': round(sum(r.stress_after for r in rows if r.stress_after) / max(1, len([r for r in rows if r.stress_after])), 1) if any(r.stress_after for r in rows) else None,
+        }
+
+    def _relax_note(user, coach):
+        """Contesto relax per Sakura e Lou + regole per ipnosi rilassante e simbologia esoterica."""
+        if coach not in ('sakura', 'lou'):
+            return ""
+        st = _relax_stats(user.id)
+        parts = []
+        if st['count']:
+            line = f"RELAX ultimi 7 giorni: {st['count']} sessioni, {st['minutes']} minuti"
+            if st['avg_delta'] is not None:
+                line += f", stress percepito in media {st['avg_before']} -> {st['avg_after']} su 5"
+            parts.append(line)
+        txt = ("\n\n--- RELAX ---\n" + "\n".join(parts) if parts else "")
+        if coach == 'sakura':
+            txt += ("\nSESSIONI GUIDATE (ipnosi rilassante, yoga nidra, visualizzazioni, rituali): usa un linguaggio ipnotico e lento "
+                    "('immagina', 'lascia che', 'ad ogni respiro'), con pause [PAUSA:n] come nelle meditazioni. "
+                    "L'ipnosi e' una tecnica di rilassamento, non una terapia: niente promesse mediche o di guarigione. "
+                    "Gli elementi esoterici (luna, chakra, elementi, cristalli, campane) vanno presentati come immaginazione e simbolo, "
+                    "mai come energia o poteri reali. All'inizio ricorda in una riga di non ascoltare mentre si guida o si e' in una situazione che richiede attenzione. "
+                    "Per dormire non dare istruzioni di risveglio e chiudi lasciando andare nel sonno; per rigenerare chiudi con un risveglio graduale, positivo e con energia. "
+                    "Se l'utente sembra in forte disagio, trauma o ha pensieri di farsi del male, interrompi la sessione e rispondi con calore, suggerendo aiuto professionale.")
+        return txt
+
+    @app.route('/api/relax', methods=['GET'])
+    @token_required
+    def relax_list(current_user):
+        rows = RelaxSession.query.filter_by(user_id=current_user.id).order_by(RelaxSession.created_at.desc()).limit(15).all()
+        return jsonify({
+            'sessions': [{'id': r.id, 'kind': r.kind, 'minutes': r.minutes, 'before': r.stress_before, 'after': r.stress_after,
+                          'at': r.created_at.isoformat() + 'Z'} for r in rows],
+            'week': _relax_stats(current_user.id)
+        })
+
+    @app.route('/api/relax', methods=['POST'])
+    @token_required
+    def relax_add(current_user):
+        data = request.get_json() or {}
+        kind = data.get('kind')
+        if kind not in RELAX_KINDS:
+            return jsonify({'error': 'Tipo di sessione non valido'}), 400
+        def rate(v):
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                return None
+            return v if 1 <= v <= 5 else None
+        minutes = _num(data.get('minutes'), 0, 240, 0)
+        if minutes < 0.5:
+            return jsonify({'error': 'Sessione troppo breve per essere registrata'}), 400
+        db.session.add(RelaxSession(user_id=current_user.id, kind=kind, minutes=round(minutes, 1),
+                                    stress_before=rate(data.get('before')), stress_after=rate(data.get('after'))))
+        db.session.commit()
+        return jsonify({'success': True, 'week': _relax_stats(current_user.id)})
 
     # ========== FOOD: FOTO PIATTO (visione) + STATISTICHE ==========
 
