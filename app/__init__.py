@@ -4246,6 +4246,7 @@ Formato:
  "warnings": ["cose incerte: ingredienti nascosti, salse, olio, ecc."]}
 Regole:
 - Un elemento per alimento distinguibile (es. pasta, sugo, parmigiano, pane, insalata), non un elemento unico per tutto il piatto.
+- Per ogni voce AMBIGUA aggiungi "variants": 2-4 alternative plausibili {"label": "nome breve", "name": "nome completo", "per100": {...}} che includano anche la versione che hai scelto. Esempi: bibita normale o zero, panino di manzo/pollo/vegetariano/pesce, latte intero o scremato, pasta bianca o integrale, caffe' amaro o zuccherato. Non aggiungere variants per voci non ambigue.
 - Includi anche bevande (bicchieri, bottiglie, lattine: stima i ml e usali come grammi) e snack o dolci visibili (biscotti, barrette, frutta, gelato). Per le bevande i valori per100 sono per 100 ml.
 - I valori per100 sono per 100 g di alimento COSI' COME SERVITO (cotto), secondo tabelle nutrizionali italiane/standard.
 - Stima i grammi dalla scala fornita (diametro del piatto, forchetta) e dall'altezza/volume apparente del cibo.
@@ -4262,6 +4263,7 @@ Formato:
  "warnings": ["cose incerte"]}
 Regole:
 - Se la tabella nutrizionale e' leggibile, usa ESATTAMENTE quei valori per 100 g/ml e il peso per pezzo o per porzione indicato.
+- Per ogni voce AMBIGUA aggiungi "variants": 2-4 alternative plausibili {"label": "nome breve", "name": "nome completo", "per100": {...}} che includano anche la versione che hai scelto. Esempi: bibita normale o zero, panino di manzo/pollo/vegetariano/pesce, latte intero o scremato, pasta bianca o integrale, caffe' amaro o zuccherato. Non aggiungere variants per voci non ambigue.
 - Se non e' leggibile, riconosci il prodotto (marca e tipo) e usa valori tipici della categoria, dicendolo in note e in warnings. Esempio: frollini con marmellata circa 420-450 kcal per 100 g.
 - piece_grams e' il peso di un singolo pezzo (un biscotto, una barretta, una lattina). Se il prodotto e' una sola unita' (bottiglia, barretta), e' il peso intero.
 - Non inventare marche che non si leggono. Se non capisci il prodotto, lascia items vuoto e scrivi un warning."""
@@ -4319,6 +4321,20 @@ Regole:
             # Coerenza: se le calorie dichiarate si discostano troppo dai macro, uso quelle dei macro
             if macro_kcal > 0 and (kcal == 0 or abs(kcal - macro_kcal) / macro_kcal > 0.35):
                 kcal = macro_kcal
+            variants = []
+            for v in (it.get('variants') or [])[:5]:
+                if not isinstance(v, dict):
+                    continue
+                vname = str(v.get('name') or v.get('label') or '').strip()[:80]
+                vp = v.get('per100') or {}
+                vpr, vc, vf = _num(vp.get('protein'), 0, 100), _num(vp.get('carbs'), 0, 100), _num(vp.get('fat'), 0, 100)
+                vk = _num(vp.get('kcal'), 0, 900)
+                vm = 4 * vpr + 4 * vc + 9 * vf
+                if vm > 0 and (vk == 0 or abs(vk - vm) / vm > 0.35):
+                    vk = vm
+                if vname:
+                    variants.append({'label': str(v.get('label') or vname)[:30], 'name': vname,
+                                     'per100': {'kcal': round(vk, 1), 'protein': round(vpr, 1), 'carbs': round(vc, 1), 'fat': round(vf, 1)}})
             piece_g = _num(it.get('piece_grams'), 1, 1000, 0) if mode == 'package' else 0
             grams = round(piece_g * pieces) if piece_g else round(_num(it.get('grams'), 1, 1500, 100))
             items.append({
@@ -4328,7 +4344,8 @@ Regole:
                 'pieces': pieces if piece_g else None,
                 'per100': {'kcal': round(kcal, 1), 'protein': round(protein, 1), 'carbs': round(carbs, 1), 'fat': round(fat, 1)},
                 'confidence': round(_num(it.get('confidence'), 0, 1, 0.5), 2),
-                'note': str(it.get('note') or '')[:160]
+                'note': str(it.get('note') or '')[:160],
+                'variants': variants if len(variants) > 1 else []
             })
 
         return jsonify({
