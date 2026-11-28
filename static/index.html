@@ -2392,6 +2392,16 @@
                                         <div className="text-xs text-[var(--text-muted)] mt-1 text-right">{calorieProgress}%</div>
                                     </div>
                                     
+                                    {goals.weight_plan && (
+                                        <div className="glass-card p-3 rounded-2xl mb-4">
+                                            <div className="text-sm font-semibold">⚖️ Piano peso: {goals.weight_plan.direction === 'lose' ? 'dimagrire' : goals.weight_plan.direction === 'gain' ? 'aumentare' : 'mantenere'} · {goals.weight_plan.trend_kg} → {goals.weight_plan.goal_kg} kg</div>
+                                            <div className="text-xs text-[var(--text-muted)] mt-1">Fabbisogno {goals.weight_plan.tdee} kcal ({goals.weight_plan.tdee_source === 'trend' ? 'dal tuo peso e dai pasti' : goals.weight_plan.tdee_source === 'garmin' ? 'dal Garmin' : 'formula'}) · obiettivo di oggi {goals.weight_plan.calories} kcal ({goals.weight_plan.calories - goals.weight_plan.tdee > 0 ? '+' : ''}{goals.weight_plan.calories - goals.weight_plan.tdee})</div>
+                                            {!goals.weight_plan.applied && (
+                                                <button onClick={async () => { try { await fetch(`${API}/api/weight/apply-plan`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}` } }); } catch {} loadData(); }} className="mt-2 w-full btn-ghost py-2 rounded-xl text-sm font-semibold">Usa {goals.weight_plan.calories} kcal come obiettivo del Food</button>
+                                            )}
+                                        </div>
+                                    )}
+
                                     {/* Macros Progress */}
                                     <div className="grid grid-cols-3 gap-3 mb-4">
                                         <div className="glass-card p-3 rounded-xl text-center">
@@ -2862,6 +2872,10 @@
                                 {plan && plan.suggested_goal_kg && <button onClick={() => { setForm({ ...form, goal_kg: plan.suggested_goal_kg }); }} className="btn-ghost w-full py-2 rounded-xl text-sm">Usa {plan.suggested_goal_kg} kg come obiettivo</button>}
                                 {plan && plan.ok && (
                                     <div className="space-y-2">
+                                        <div className="rounded-xl p-3" style={{ background: 'var(--accent-green-dim)' }}>
+                                            <div className="font-bold">{plan.direction === 'lose' ? '⬇️ Dimagrire' : plan.direction === 'gain' ? '⬆️ Aumentare' : '➡️ Mantenere'}: {d.trend_kg.toFixed(1)} → {d.profile.goal_kg} kg{plan.direction !== 'maintain' ? ` (${(d.profile.goal_kg - d.trend_kg) > 0 ? '+' : ''}${(d.profile.goal_kg - d.trend_kg).toFixed(1)} kg)` : ''}</div>
+                                            <div className="text-sm text-[var(--text-secondary)] mt-1">Fabbisogno {plan.tdee} kcal → obiettivo di oggi <b>{plan.calories} kcal</b> ({plan.calories - plan.tdee > 0 ? '+' : ''}{plan.calories - plan.tdee} kcal al giorno)</div>
+                                        </div>
                                         <div className="grid grid-cols-4 gap-2 text-center">
                                             {[['kcal', plan.calories, 'var(--accent-green)'], ['Proteine', plan.protein + ' g', 'var(--accent-blue)'], ['Carbo', plan.carbs + ' g', 'var(--accent-orange)'], ['Grassi', plan.fat + ' g', 'var(--accent-red)']].map(([lb, v, c]) => (
                                                 <div key={lb} className="rounded-xl p-2" style={{ background: 'var(--bg-elevated)' }}><div className="text-lg font-bold" style={{ color: c }}>{v}</div><div className="text-xs text-[var(--text-muted)]">{lb}</div></div>

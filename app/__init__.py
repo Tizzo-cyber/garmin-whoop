@@ -3663,12 +3663,26 @@ Rispondi SOLO con JSON, niente altro:
     @app.route('/api/food/goals', methods=['GET'])
     @token_required
     def get_food_goals(current_user):
-        """Ottieni obiettivi nutrizionali"""
+        """Ottieni obiettivi nutrizionali (+ riepilogo del piano peso, se c'e')"""
+        plan_info = None
+        try:
+            rows = _weight_rows(current_user.id, 120)
+            if rows and current_user.weight_goal_kg:
+                w = _trend_values(rows)[-1]
+                plan = _weight_plan(current_user, w)
+                if plan.get('ok'):
+                    plan_info = {'direction': plan['direction'], 'tdee': plan['tdee'], 'tdee_source': plan['tdee_source'],
+                                 'calories': plan['calories'], 'rate_kg_week': plan['rate_kg_week'],
+                                 'goal_kg': current_user.weight_goal_kg, 'trend_kg': round(w, 1),
+                                 'applied': current_user.calorie_goal == plan['calories']}
+        except Exception as e:
+            print(f"weight plan summary error: {e}")
         return jsonify({
             'calorie_goal': current_user.calorie_goal or 2000,
             'protein_goal': current_user.protein_goal or 120,
             'carbs_goal': current_user.carbs_goal or 250,
-            'fat_goal': current_user.fat_goal or 70
+            'fat_goal': current_user.fat_goal or 70,
+            'weight_plan': plan_info
         })
     
     @app.route('/api/food/goals', methods=['POST'])
