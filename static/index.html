@@ -1728,6 +1728,31 @@
             };
 
             const setGrams = (i, g) => setItems(prev => prev.map((it, k) => k === i ? { ...it, grams: Math.max(0, Math.min(1500, Math.round(g) || 0)) } : it));
+            // Cambia una voce cercando un altro alimento (Open Food Facts, oppure stima AI se non trova nulla)
+            const [searchIdx, setSearchIdx] = useState(null);
+            const [sQuery, setSQuery] = useState('');
+            const [sRes, setSRes] = useState([]);
+            const [sBusy, setSBusy] = useState(false);
+            const sTimer = useRef(null);
+            const runSearch = async (q) => {
+                if (q.trim().length < 2) { setSRes([]); return; }
+                setSBusy(true);
+                try {
+                    const res = await fetch(`${API}/api/food/search?q=${encodeURIComponent(q)}`, { headers: { 'Authorization': `Bearer ${token}` } });
+                    if (res.ok) setSRes((await res.json()).results || []);
+                } catch {}
+                setSBusy(false);
+            };
+            const openSearch = (i) => {
+                if (searchIdx === i) { setSearchIdx(null); return; }
+                setSearchIdx(i); setSQuery(items[i].name); setSRes([]); runSearch(items[i].name);
+            };
+            const onSearchInput = (v) => { setSQuery(v); clearTimeout(sTimer.current); sTimer.current = setTimeout(() => runSearch(v), 600); };
+            const pickResult = (i, r) => {
+                const nm = (r.brand ? `${r.name} (${String(r.brand).split(',')[0]})` : r.name).slice(0, 80);
+                setItems(prev => prev.map((it, k) => k === i ? { ...it, name: nm, per100: { kcal: Number(r.calories) || 0, protein: Number(r.protein) || 0, carbs: Number(r.carbs) || 0, fat: Number(r.fat) || 0 }, variantLabel: undefined, variants: undefined, note: r.source === 'openfoodfacts' ? 'da Open Food Facts' : 'stima AI' } : it));
+                setSearchIdx(null); setSRes([]);
+            };
             const setVariant = (i, v, list) => setItems(prev => prev.map((it, k) => k === i ? { ...it, name: v.name, per100: v.per100, variantLabel: v.label, variants: list } : it));
             const setName = (i, name) => setItems(prev => prev.map((it, k) => k === i ? { ...it, name } : it));
             const removeItem = (i) => setItems(prev => prev.filter((_, k) => k !== i));
@@ -1936,6 +1961,7 @@
                                                     <div key={i} className="p-3">
                                                         <div className="flex items-center gap-2">
                                                             <input type="text" value={it.name} onChange={e => setName(i, e.target.value)} className="flex-1 min-w-0 bg-transparent font-semibold outline-none border-b border-transparent focus:border-[var(--accent-green)]" />
+                                                            <button onClick={() => openSearch(i)} className="w-8 h-8 rounded-lg" aria-label="Cerca un altro cibo">🔍</button>
                                                             <button onClick={() => removeItem(i)} className="w-8 h-8 rounded-lg text-[var(--accent-red)]" aria-label="Rimuovi">✕</button>
                                                         </div>
                                                         <div className="flex items-center gap-2 mt-2">
@@ -1946,6 +1972,22 @@
                                                             <div className="flex-1 text-right"><span className="font-bold">{Math.round(m.kcal)}</span> <span className="text-xs text-[var(--text-muted)]">kcal</span></div>
                                                         </div>
                                                         <div className="text-xs text-[var(--text-muted)] mt-1">{it.pieceG ? `${it.grams} g · ` : ''}P {m.protein.toFixed(1)} · C {m.carbs.toFixed(1)} · G {m.fat.toFixed(1)}{it.note ? ` · ${it.note}` : ''}</div>
+                                                        {searchIdx === i && (
+                                                            <div className="mt-2 glass-solid p-3 space-y-2">
+                                                                <input type="text" autoFocus value={sQuery} onChange={e => onSearchInput(e.target.value)} placeholder="Cerca un alimento (es. McChicken, tofu, ...)" className="input-modern w-full px-3 py-2 text-sm" />
+                                                                {sBusy && <div className="text-xs text-[var(--text-muted)]">Cerco...</div>}
+                                                                {!sBusy && sRes.length === 0 && sQuery.trim().length >= 2 && <div className="text-xs text-[var(--text-muted)]">Nessun risultato. Prova un altro nome.</div>}
+                                                                <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border)]">
+                                                                    {sRes.map((r, k) => (
+                                                                        <button key={k} onClick={() => pickResult(i, r)} className="w-full text-left py-2">
+                                                                            <div className="text-sm font-semibold">{r.name}{r.brand ? <span className="font-normal text-[var(--text-muted)]"> · {String(r.brand).split(',')[0]}</span> : ''}</div>
+                                                                            <div className="text-xs text-[var(--text-muted)]">{Math.round(r.calories)} kcal/100 g · P {r.protein} · C {r.carbs} · G {r.fat} · {r.source === 'openfoodfacts' ? 'Open Food Facts' : 'stima AI'}</div>
+                                                                        </button>
+                                                                    ))}
+                                                                </div>
+                                                                <div className="text-xs text-[var(--text-muted)]">I dati di Open Food Facts li inseriscono gli utenti: controlla che i valori siano plausibili. I grammi restano quelli che hai impostato.</div>
+                                                            </div>
+                                                        )}
                                                         {vlist && (
                                                             <div className="mt-2">
                                                                 <div className="text-xs text-[var(--text-muted)] mb-1">Che versione è?</div>

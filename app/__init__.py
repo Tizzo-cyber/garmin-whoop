@@ -3428,7 +3428,7 @@ Pauses: Very short pauses between sentences."""
     @token_required
     def search_food(current_user):
         """Cerca cibo in Open Food Facts o stima con AI"""
-        query = request.args.get('q', '').strip()
+        query = request.args.get('q', '').strip()[:80]
         if not query or len(query) < 2:
             return jsonify({'results': []})
         
@@ -3436,8 +3436,10 @@ Pauses: Very short pauses between sentences."""
         
         # 1. Cerca in Open Food Facts
         try:
-            off_url = f"https://world.openfoodfacts.org/cgi/search.pl?search_terms={query}&search_simple=1&action=process&json=1&page_size=10&fields=product_name,brands,code,nutriments,serving_size"
-            resp = requests.get(off_url, timeout=5, headers={'User-Agent': 'SENSEI-App/1.0'})
+            # i parametri vanno codificati: il testo dell'utente non deve poter aggiungere parametri alla richiesta
+            resp = requests.get('https://world.openfoodfacts.org/cgi/search.pl', timeout=8, headers={'User-Agent': 'SENSEI-App/1.0'},
+                                params={'search_terms': query, 'search_simple': 1, 'action': 'process', 'json': 1, 'page_size': 10,
+                                        'fields': 'product_name,brands,code,nutriments,serving_size'})
             if resp.status_code == 200:
                 data = resp.json()
                 for p in data.get('products', [])[:8]:
