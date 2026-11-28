@@ -1189,16 +1189,38 @@
             useEffect(() => { if (pendingInitialMessage && ready && !loading) { send(pendingInitialMessage); setPendingInitialMessage(null); } }, [pendingInitialMessage, ready, loading]);
             
             const toggleRecording = () => {
-                if (isRecording) { recognitionRef.current?.stop(); setIsRecording(false); return; }
+                if (isRecording) { recognitionRef.current?.stop(); return; }
                 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-                if (!SR) return;
+                if (!SR) { alert('Il riconoscimento vocale non è supportato da questo browser. Prova da Chrome o Safari.'); return; }
+                unlockAudio(); stopSpeech();
+                const SILENCE_MS = 3000;      // pausa che chiude la frase (un respiro non basta)
+                const FIRST_WORD_MS = 9000;   // se non dici niente, smette
                 const recognition = new SR();
                 recognition.lang = 'it-IT';
-                recognition.onresult = e => { setInput(e.results[0][0].transcript); setVoiceInputPending(true); };
-                recognition.onend = () => setIsRecording(false);
+                recognition.continuous = true;
+                recognition.interimResults = true;
+                let heard = '', timer = null;
+                const arm = (ms) => { clearTimeout(timer); timer = setTimeout(() => { try { recognition.stop(); } catch {} }, ms); };
+                recognition.onresult = e => {
+                    let finalT = '', interimT = '';
+                    for (let k = 0; k < e.results.length; k++) {
+                        const r = e.results[k];
+                        if (r.isFinal) finalT += r[0].transcript + ' '; else interimT += r[0].transcript;
+                    }
+                    heard = (finalT + interimT).trim();
+                    setInput(heard);
+                    arm(SILENCE_MS);
+                };
+                recognition.onerror = () => { clearTimeout(timer); };
+                recognition.onend = () => {
+                    clearTimeout(timer);
+                    setIsRecording(false);
+                    if (heard) setVoiceInputPending(true);
+                };
                 recognitionRef.current = recognition;
                 recognition.start();
                 setIsRecording(true);
+                arm(FIRST_WORD_MS);
             };
             
             const playAudio = async (text) => {
@@ -1369,7 +1391,7 @@
                                 {isRecording ? '⏹️' : '🎤'}
                             </button>
                             <input type="text" value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') send(); }}
-                                placeholder="Scrivi..." className={`input-modern flex-1 px-4 py-2 ${isSakura ? 'pink' : ''}`} disabled={loading || isRecording} />
+                                placeholder={isRecording ? 'Ti ascolto... tocca ⏹ quando hai finito' : 'Scrivi...'} className={`input-modern flex-1 px-4 py-2 ${isSakura ? 'pink' : ''}`} disabled={loading || isRecording} />
                             <button onClick={() => send()} disabled={loading || !input.trim()} className={`${isLou ? 'btn-lou' : (isSakura ? 'btn-pink' : 'btn-primary')} w-11 h-11 rounded-xl text-lg disabled:opacity-40 flex items-center justify-center`}>➤</button>
                         </div>
                     </div>
