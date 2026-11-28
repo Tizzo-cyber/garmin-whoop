@@ -3850,19 +3850,50 @@ Rispondi SOLO con JSON, niente altro:
         base = 10 * weight + 6.25 * user.height_cm - 5 * age
         return base + 5 if user.sex == 'm' else base - 161
 
+    def _adaptive_tdee(user):
+        """Fabbisogno REALE dal tuo corpo: media calorie mangiate - (variazione di peso x 7700 kcal/kg).
+        Usato solo se hai registrato quasi tutti i giorni (altrimenti sottostimerebbe quanto mangi)."""
+        window = 28
+        since = date.today() - timedelta(days=window)
+        rows = [r for r in _weight_rows(user.id, 60) if r.date >= since]
+        if len(rows) < 6 or (rows[-1].date - rows[0].date).days < 18:
+            return None
+        n = len(rows)
+        xs = [r.date.toordinal() for r in rows]
+        ys = [r.weight_kg for r in rows]
+        mx, my = sum(xs) / n, sum(ys) / n
+        sxx = sum((x - mx) ** 2 for x in xs)
+        if sxx == 0:
+            return None
+        slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx      # kg/giorno
+        per_day = {}
+        for e in FoodEntry.query.filter(FoodEntry.user_id == user.id, FoodEntry.date >= since, FoodEntry.date < date.today()).all():
+            per_day[e.date] = per_day.get(e.date, 0) + (e.calories or 0)
+        logged = [v for v in per_day.values() if v >= 800]
+        if len(logged) < 21:          # servono almeno 21 giorni su 28 registrati bene
+            return None
+        avg_intake = sum(logged) / len(logged)
+        return round(avg_intake - slope * 7700)
+    
     def _tdee(user, weight):
-        """Fabbisogno: preferisce il dato reale di Garmin (media ultimi 14 giorni, oggi escluso)."""
+        """Fabbisogno. Ordine: dal trend del peso (se registri bene) > media Garmin (14 giorni) > formula.
+        Il valore dal trend e' scartato se si discosta troppo da quello di riferimento."""
+        base, src = None, None
         since = date.today() - timedelta(days=14)
         vals = [m.total_calories for m in DailyMetric.query.filter(
             DailyMetric.user_id == user.id, DailyMetric.date >= since, DailyMetric.date < date.today()).all()
             if m.total_calories and m.total_calories > 1000]
         if len(vals) >= 5:
-            return round(sum(vals) / len(vals)), 'garmin'
-        b = _bmr(user, weight)
-        if b:
-            return round(b * 1.45), 'stima'
-        return None, None
-
+            base, src = round(sum(vals) / len(vals)), 'garmin'
+        else:
+            b = _bmr(user, weight)
+            if b:
+                base, src = round(b * 1.45), 'stima'
+        ad = _adaptive_tdee(user)
+        if ad and 1200 <= ad <= 5000 and (base is None or abs(ad - base) / base <= 0.25):
+            return ad, 'trend'
+        return base, src
+    
     def _weight_plan(user, w):
         """Piano calorie/proteine verso l'obiettivo, sempre dentro i limiti di sicurezza."""
         plan = {'ok': False, 'warnings': [], 'cap_kg_week': round(w * W_LOSE_MAX_PCT, 2)}

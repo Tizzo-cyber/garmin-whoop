@@ -2784,7 +2784,7 @@
                                                 <div key={lb} className="rounded-xl p-2" style={{ background: 'var(--bg-elevated)' }}><div className="text-lg font-bold" style={{ color: c }}>{v}</div><div className="text-xs text-[var(--text-muted)]">{lb}</div></div>
                                             ))}
                                         </div>
-                                        <p className="text-xs text-[var(--text-muted)]">Fabbisogno stimato {plan.tdee} kcal ({plan.tdee_source === 'garmin' ? 'dal tuo Garmin, ultimi 14 giorni' : 'formula: aggiungi il Garmin per renderlo preciso'}). Ritmo del piano: {plan.rate_kg_week} kg/sett{plan.date_at_plan ? `, obiettivo verso il ${fmtLong(plan.date_at_plan)}` : ''}.</p>
+                                        <p className="text-xs text-[var(--text-muted)]">Fabbisogno stimato {plan.tdee} kcal ({plan.tdee_source === 'trend' ? 'calcolato dal tuo peso e dai pasti registrati negli ultimi 28 giorni' : plan.tdee_source === 'garmin' ? 'dal tuo Garmin, ultimi 14 giorni' : 'formula: registra i pasti e il peso per renderlo preciso'}). Ritmo del piano: {plan.rate_kg_week} kg/sett{plan.date_at_plan ? `, obiettivo verso il ${fmtLong(plan.date_at_plan)}` : ''}.</p>
                                         <button onClick={applyPlan} className="w-full btn-ghost py-3 rounded-xl font-semibold">Usa come obiettivi del Food</button>
                                     </div>
                                 )}
