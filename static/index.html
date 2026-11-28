@@ -2828,6 +2828,9 @@
             const [recalculating, setRecalculating] = useState(false);
             const [recalcResult, setRecalcResult] = useState('');
             const [debugData, setDebugData] = useState(null);
+            const [garminForm, setGarminForm] = useState({ email: user?.garmin_email || '', password: '' });
+            const [garminBusy, setGarminBusy] = useState(false);
+            const [garminMsg, setGarminMsg] = useState(null);
             const containerRef = useRef(null);
             
             const { pullDistance, isRefreshing: isPulling } = usePullToRefresh(refresh, containerRef);
@@ -2839,6 +2842,24 @@
                     if (res.ok) { const updated = { ...user, name: form.name, birth_year: parseInt(form.birth_year) }; localStorage.setItem('user', JSON.stringify(updated)); setUser(updated); }
                 } catch {}
                 setSaving(false);
+            };
+            
+            const reconnectGarmin = async (e) => {
+                e.preventDefault(); setGarminBusy(true); setGarminMsg(null);
+                const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` };
+                try {
+                    const res = await fetch(`${API}/api/garmin/connect`, { method: 'POST', headers, body: JSON.stringify({ garmin_email: garminForm.email, garmin_password: garminForm.password }) });
+                    const data = await res.json();
+                    if (!res.ok) { setGarminMsg({ ok: false, text: data.error || 'Errore' }); setGarminBusy(false); return; }
+                    setGarminMsg({ ok: true, text: 'Garmin collegato, sincronizzo...' });
+                    const sres = await fetch(`${API}/api/sync`, { method: 'POST', headers, body: JSON.stringify({ days_back: 30 }) });
+                    const sdata = await sres.json();
+                    const errs = (sdata.errors || []).length;
+                    setGarminMsg({ ok: !errs, text: `Sync: ${sdata.metrics_synced || 0} giorni, ${sdata.activities_synced || 0} nuove attività` + (errs ? ` (${errs} errori: ${sdata.errors[0]})` : '') });
+                    setGarminForm({ ...garminForm, password: '' });
+                    await refresh();
+                } catch { setGarminMsg({ ok: false, text: 'Errore di connessione' }); }
+                setGarminBusy(false);
             };
             
             const syncYear = async () => {
@@ -2880,6 +2901,17 @@
                                     <button onClick={save} disabled={saving} className="btn-primary w-full py-3 text-sm">{saving ? 'Salvataggio...' : 'Salva'}</button>
                                 </div>
                             </div>
+                            
+                            <form onSubmit={reconnectGarmin} className="glass p-5 mb-4">
+                                <h3 className="font-semibold text-sm mb-2">⌚ Account Garmin</h3>
+                                <p className="text-[10px] text-[var(--text-muted)] mb-3">Se hai cambiato la password di Garmin Connect, inseriscila qui per ricollegare e sincronizzare.</p>
+                                <div className="space-y-3">
+                                    <input type="email" value={garminForm.email} onChange={e => setGarminForm({ ...garminForm, email: e.target.value })} className="input-modern w-full px-3 py-2 text-sm" placeholder="Email Garmin" required />
+                                    <input type="password" value={garminForm.password} onChange={e => setGarminForm({ ...garminForm, password: e.target.value })} className="input-modern w-full px-3 py-2 text-sm" placeholder="Password Garmin" required />
+                                    <button type="submit" disabled={garminBusy} className="btn-primary w-full py-3 text-sm">{garminBusy ? '🔄 Collego...' : 'Ricollega e sincronizza'}</button>
+                                </div>
+                                {garminMsg && <p className={`text-xs text-center mt-2 ${garminMsg.ok ? 'text-[var(--accent-green)]' : 'text-[var(--accent-red)]'}`}>{garminMsg.text}</p>}
+                            </form>
                             
                             <div className="glass p-5 mb-4">
                                 <h3 className="font-semibold text-sm mb-2">Sync Completa</h3>
