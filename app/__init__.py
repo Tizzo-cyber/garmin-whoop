@@ -162,14 +162,127 @@ def create_app():
             }
         })
     
+    # ========== RESET PASSWORD ==========
+
+    _reset_calls = {}
+
+    def _send_mail(to, subject, html, text):
+        """Invia una email: Resend (RESEND_API_KEY) oppure SMTP (SMTP_HOST). Ritorna True se inviata."""
+        sender = os.environ.get('MAIL_FROM', 'SENSEI <onboarding@resend.dev>')
+        key = os.environ.get('RESEND_API_KEY')
+        try:
+            if key:
+                r = requests.post('https://api.resend.com/emails', headers={'Authorization': 'Bearer ' + key},
+                                  json={'from': sender, 'to': [to], 'subject': subject, 'html': html, 'text': text}, timeout=15)
+                if r.status_code >= 300:
+                    print('[MAIL] Resend errore', r.status_code, r.text[:200])
+                return r.status_code < 300
+            host = os.environ.get('SMTP_HOST')
+            if host:
+                import smtplib
+                from email.message import EmailMessage
+                msg = EmailMessage()
+                msg['From'] = os.environ.get('SMTP_FROM') or os.environ.get('SMTP_USER') or sender
+                msg['To'] = to
+                msg['Subject'] = subject
+                msg.set_content(text)
+                msg.add_alternative(html, subtype='html')
+                with smtplib.SMTP(host, int(os.environ.get('SMTP_PORT', '587')), timeout=15) as s:
+                    s.starttls()
+                    if os.environ.get('SMTP_USER'):
+                        s.login(os.environ['SMTP_USER'], os.environ.get('SMTP_PASSWORD', ''))
+                    s.send_message(msg)
+                return True
+        except Exception as e:
+            print('[MAIL] errore invio:', e)
+        return False
+
+    def _mail_configured():
+        return bool(os.environ.get('RESEND_API_KEY') or os.environ.get('SMTP_HOST'))
+
+    def _reset_fp(user):
+        import hashlib
+        return hashlib.sha256((user.password_hash or '').encode()).hexdigest()[:12]
+
+    @app.route('/api/password/forgot', methods=['POST'])
+    def password_forgot():
+        """Invia un link per reimpostare la password. Risposta sempre uguale: non rivela se l'email esiste."""
+        data = request.get_json(silent=True) or {}
+        email = str(data.get('email') or '').strip()
+        if not email:
+            return jsonify({'error': 'Inserisci la tua email'}), 400
+        if not _mail_configured():
+            return jsonify({'error': "L'invio email non e' ancora configurato sul server."}), 501
+        import time
+        now = time.time()
+        calls = [x for x in _reset_calls.get(email.lower(), []) if now - x < 3600]
+        if len(calls) >= 3:
+            return jsonify({'message': 'Se l\'email esiste, ti abbiamo inviato un link.'})
+        calls.append(now)
+        _reset_calls[email.lower()] = calls
+        user = User.query.filter(db.func.lower(User.email) == email.lower()).first()
+        if user:
+            tok = jwt.encode({'user_id': user.id, 'purpose': 'reset', 'fp': _reset_fp(user),
+                              'exp': datetime.utcnow() + timedelta(minutes=30)}, app.config['SECRET_KEY'], algorithm='HS256')
+            base = (os.environ.get('APP_URL') or request.host_url).rstrip('/')
+            link = f"{base}/?reset={tok}"
+            text = f"Ciao,\nper scegliere una nuova password SENSEI apri questo link (vale 30 minuti):\n{link}\n\nSe non l'hai chiesto tu, ignora questa email."
+            html = (f"<p>Ciao,</p><p>per scegliere una nuova password SENSEI clicca qui (il link vale 30 minuti):</p>"
+                    f"<p><a href=\"{link}\" style=\"background:#C6FF1A;color:#0B0D10;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:700\">Scegli nuova password</a></p>"
+                    f"<p style=\"color:#666;font-size:13px\">Se non l'hai chiesto tu, ignora questa email.</p>")
+            _send_mail(user.email, 'SENSEI: reimposta la password', html, text)
+        return jsonify({'message': 'Se l\'email esiste, ti abbiamo inviato un link.'})
+
+    @app.route('/api/password/reset', methods=['POST'])
+    def password_reset():
+        data = request.get_json(silent=True) or {}
+        pw = str(data.get('password') or '')
+        if len(pw) < 8:
+            return jsonify({'error': 'La password deve avere almeno 8 caratteri'}), 400
+        try:
+            d = jwt.decode(str(data.get('token') or ''), app.config['SECRET_KEY'], algorithms=['HS256'])
+            if d.get('purpose') != 'reset':
+                raise ValueError('purpose')
+            user = User.query.get(d['user_id'])
+            if not user or d.get('fp') != _reset_fp(user):
+                raise ValueError('used')
+        except jwt.ExpiredSignatureError:
+            return jsonify({'error': 'Il link e\' scaduto: richiedine uno nuovo.'}), 400
+        except Exception:
+            return jsonify({'error': 'Link non valido o gia\' usato: richiedine uno nuovo.'}), 400
+        user.password_hash = generate_password_hash(pw)
+        db.session.commit()
+        return jsonify({'message': 'Password aggiornata: ora puoi accedere.'})
+
+    @app.route('/api/password/change', methods=['POST'])
+    @token_required
+    def password_change(current_user):
+        data = request.get_json(silent=True) or {}
+        if not check_password_hash(current_user.password_hash, str(data.get('current') or '')):
+            return jsonify({'error': 'La password attuale non e\' corretta'}), 400
+        pw = str(data.get('password') or '')
+        if len(pw) < 8:
+            return jsonify({'error': 'La nuova password deve avere almeno 8 caratteri'}), 400
+        current_user.password_hash = generate_password_hash(pw)
+        db.session.commit()
+        return jsonify({'message': 'Password cambiata'})
+
     @app.route('/api/profile', methods=['GET', 'PUT'])
     @token_required
     def update_profile(current_user):
         """Legge o aggiorna il profilo utente"""
         if request.method == 'GET':
-            return jsonify({'name': current_user.name, 'birth_year': current_user.birth_year,
+            return jsonify({'name': current_user.name, 'birth_year': current_user.birth_year, 'height_cm': current_user.height_cm, 'sex': current_user.sex,
                             'diet': current_user.diet or 'omnivore', 'food_restrictions': current_user.food_restrictions or ''})
         data = request.get_json() or {}
+        try:
+            h_in = int(data.get('height_cm')) if data.get('height_cm') not in (None, '') else None
+        except (TypeError, ValueError):
+            h_in = None
+        if h_in and 120 <= h_in <= 230:
+            current_user.height_cm = h_in
+        if data.get('sex') in ('m', 'f'):
+            current_user.sex = data['sex']
         if data.get('diet') in ('omnivore', 'pescatarian', 'vegetarian', 'vegan'):
             current_user.diet = data['diet']
         if 'food_restrictions' in data:
@@ -3993,6 +4106,8 @@ Rispondi SOLO con JSON, niente altro:
     def _weight_plan(user, w):
         """Piano calorie/proteine verso l'obiettivo, sempre dentro i limiti di sicurezza."""
         plan = {'ok': False, 'warnings': [], 'cap_kg_week': round(w * W_LOSE_MAX_PCT, 2)}
+        gdate = user.goal_date if (user.goal_date and user.goal_date >= date.today()) else None
+        expired = bool(user.goal_date and user.goal_date < date.today())
         goal = user.weight_goal_kg
         if not goal:
             return plan
@@ -4030,12 +4145,12 @@ Rispondi SOLO con JSON, niente altro:
             rate = cap
             plan['warnings'].append(f"Ho limitato il ritmo a {cap:.2f} kg a settimana: oltre non e' sicuro.")
 
-        if user.goal_date and direction != 'maintain':
-            weeks = max(0.1, (user.goal_date - date.today()).days / 7)
+        if gdate and direction != 'maintain':
+            weeks = max(0.1, (gdate - date.today()).days / 7)
             needed = abs(w - goal) / weeks
             if needed > cap:
                 earliest = date.today() + timedelta(days=round(abs(w - goal) / cap * 7))
-                plan['warnings'].append(f"Entro il {user.goal_date.strftime('%d/%m/%Y')} servirebbero {needed:.2f} kg a settimana: troppo. "
+                plan['warnings'].append(f"Entro il {gdate.strftime('%d/%m/%Y')} servirebbero {needed:.2f} kg a settimana: troppo. "
                                         f"La data piu' vicina sicura e' circa il {earliest.strftime('%d/%m/%Y')}.")
                 plan['earliest_date'] = earliest.isoformat()
                 rate = cap
@@ -4051,17 +4166,20 @@ Rispondi SOLO con JSON, niente altro:
                                  'date': (date.today() + timedelta(days=round(abs(w - goal) / r_o * 7))).isoformat()})
             plan['options'] = opts
         
+        if expired and direction != 'maintain':
+            nr = max(cap * 0.7, 0.05)
+            plan['warnings'].append(f"La data che avevi scelto ({user.goal_date.strftime('%d/%m/%Y')}) e' passata: scegline una nuova. Con un ritmo sicuro (circa {nr:.2f} kg a settimana) arrivi verso il {(date.today() + timedelta(days=round(abs(w - goal) / nr * 7))).strftime('%d/%m/%Y')}.")
         # verdetto chiaro: ce la fai?
         needed_v = None
         if direction != 'maintain':
-            if user.goal_date:
-                weeks_v = max(0.1, (user.goal_date - date.today()).days / 7)
+            if gdate:
+                weeks_v = max(0.1, (gdate - date.today()).days / 7)
                 needed_v = abs(w - goal) / weeks_v
                 ratio = needed_v / cap if cap else 9
                 earliest_v = date.today() + timedelta(days=round(abs(w - goal) / cap * 7)) if cap else None
                 rb = round(cap * 0.7, 2)
                 eta_b = (date.today() + timedelta(days=round(abs(w - goal) / rb * 7))) if rb > 0.05 else None
-                gain_days = (user.goal_date - eta_b).days if eta_b else 0
+                gain_days = (gdate - eta_b).days if eta_b else 0
                 if ratio <= 0.35 and gain_days >= 10:
                     level = 'easy'
                     text = (f"Obiettivo poco ambizioso: bastano {needed_v:.2f} kg a settimana (il massimo sicuro per te e' {cap:.2f}). "
@@ -4069,8 +4187,10 @@ Rispondi SOLO con JSON, niente altro:
                             f"{gain_days} giorni prima della tua data, restando nei limiti sicuri.")
                 elif ratio <= 0.6:
                     level, text = 'ok', f"Si', e' fattibile: servono circa {needed_v:.2f} kg a settimana e il massimo sicuro per te e' {cap:.2f}."
+                elif ratio <= 0.85:
+                    level, text = 'hard', f"Impegnativo ma fattibile: servono {needed_v:.2f} kg a settimana, il massimo sicuro per te e' {cap:.2f}. Serve costanza ogni settimana."
                 elif ratio <= 1.0:
-                    level, text = 'hard', f"Duro ma possibile: servono {needed_v:.2f} kg a settimana, vicino al massimo sicuro ({cap:.2f}). Serve costanza ogni settimana."
+                    level, text = 'veryhard', f"Sara' molto dura: servono {needed_v:.2f} kg a settimana, praticamente il massimo sicuro ({cap:.2f}). Zero margine d'errore: ogni settimana deve andare bene."
                 else:
                     level, text = 'no', f"No: servirebbero {needed_v:.2f} kg a settimana, oltre il massimo sicuro ({cap:.2f}). La prima data realistica e' il {earliest_v.strftime('%d/%m/%Y')}."
                 plan['verdict'] = {'level': level, 'text': text, 'needed_kg_week': round(needed_v, 2)}
@@ -4084,7 +4204,9 @@ Rispondi SOLO con JSON, niente altro:
         
         tdee, src = _tdee(user, w)
         if not tdee:
-            plan['warnings'].append("Per calcolare le calorie servono altezza, sesso e anno di nascita (Profilo).")
+            miss = [n for n, v in (('altezza', user.height_cm), ('sesso', user.sex), ('anno di nascita', user.birth_year)) if not v]
+            plan['missing'] = miss
+            plan['warnings'].append(("Mancano: " + ', '.join(miss) + ". Inseriscili nella scheda Obiettivo e piano qui sopra (o in Profilo) e il piano si calcola da solo.") if miss else "Non riesco a stimare il fabbisogno: sincronizza il Garmin o ricontrolla i dati.")
             plan['rate_kg_week'] = round(rate, 2)
             return plan
 
@@ -4120,7 +4242,15 @@ Rispondi SOLO con JSON, niente altro:
             'rate_kg_week': round(rate_eff, 2), 'rate_pct': round(rate_eff / w * 100, 2),
             'weeks_to_goal': round(abs(w - goal) / rate_eff, 1) if rate_eff > 0.01 else None,
         })
+        if direction == 'lose':
+            deficit = int(round(tdee - target))
+            pct = round(deficit / tdee * 100) if tdee else 0
+            plan['effort'] = {'deficit_kcal': deficit, 'deficit_pct': pct}
+            v2 = plan.get('verdict')
+            if v2 and v2.get('level') in ('hard', 'veryhard') and deficit > 0:
+                v2['text'] += f" Vuol dire circa {deficit} kcal in meno al giorno rispetto al tuo fabbisogno ({pct}%)."
         v = plan.get('verdict')
+        days_left = (gdate - date.today()).days if gdate else 999
         if v and v.get('needed_kg_week') and direction in ('lose', 'gain') and rate_eff < v['needed_kg_week'] - 0.03:
             # non arrivi in data nemmeno al massimo che posso proporti in sicurezza
             if rate_eff > 0.05:
@@ -4130,7 +4260,8 @@ Rispondi SOLO con JSON, niente altro:
             else:
                 tail = ''
             plan['verdict'] = {'level': 'no', 'needed_kg_week': v['needed_kg_week'],
-                               'text': f"No: servirebbero {v['needed_kg_week']:.2f} kg a settimana, ma in sicurezza (minimo di calorie, deficit massimo) arrivo a circa {rate_eff:.2f}.{tail}"}
+                               'text': (f"No, impossibile: {'entro oggi' if days_left <= 0 else f'in {days_left} giorni'} dovresti cambiare di {abs(w - goal):.1f} kg. In sicurezza il massimo e' circa {rate_eff:.2f} kg a settimana.{tail}"
+                                        if days_left <= 14 else f"No: servirebbero {v['needed_kg_week']:.2f} kg a settimana, ma in sicurezza (minimo di calorie, deficit massimo) arrivo a circa {rate_eff:.2f}.{tail}")}
         if plan['weeks_to_goal']:
             plan['date_at_plan'] = (date.today() + timedelta(days=round(plan['weeks_to_goal'] * 7))).isoformat()
         return plan
@@ -4223,13 +4354,94 @@ Rispondi SOLO con JSON, niente altro:
         res['message'] = msg
         return res
 
+    def _weight_advice(user, rows, trend, plan):
+        """Dopo qualche pesata: capisce se puoi azzardare di piu', stare a regime o rallentare. Sempre nei limiti di sicurezza."""
+        goal = user.weight_goal_kg
+        if not goal or not plan or not plan.get('ok') or plan.get('direction') not in ('lose', 'gain'):
+            return None
+        w = trend[-1]
+        recent = [r for r in rows if r.date >= date.today() - timedelta(days=28)]
+        span = (recent[-1].date - recent[0].date).days if len(recent) >= 2 else 0
+        if len(recent) < 6 or span < 14:
+            return {'action': 'wait', 'title': "Servono ancora un po' di pesate", 'have': len(recent), 'need': 6,
+                    'text': f"Dopo circa 6 pesate in due settimane ti dico se puoi azzardare di piu' o restare a regime. Finora ne ho {len(recent)} in {span} giorni."}
+        rate_obs, se = _observed_rate(rows)
+        if rate_obs is None:
+            return {'action': 'wait', 'title': "Servono ancora un po' di pesate", 'have': len(recent), 'need': 6,
+                    'text': "Servono pesate distribuite su almeno due settimane per leggere la tendenza."}
+        sign = -1 if plan['direction'] == 'lose' else 1
+        prog = rate_obs * sign                      # positivo = vai nella direzione giusta (kg a settimana)
+        planned = plan.get('rate_kg_week') or 0
+        cap = plan.get('cap_kg_week') or round(w * W_LOSE_MAX_PCT, 2)
+        logged = len({e.date for e in FoodEntry.query.filter(FoodEntry.user_id == user.id, FoodEntry.date >= date.today() - timedelta(days=14),
+                                                              FoodEntry.date < date.today()).all()})
+        tdee = plan.get('tdee')
+        bmr = _bmr(user, w)
+        floor = max(bmr or 0, W_MIN_KCAL.get(user.sex, 1500))
+        verb = 'perdendo' if plan['direction'] == 'lose' else 'prendendo'
+        out = {'action': 'steady', 'observed_rate': round(prog, 2), 'planned_rate': round(planned, 2), 'cap': round(cap, 2), 'days_logged': logged}
+
+        def suggest(rate):
+            rate = round(min(rate, cap * 0.85), 2)
+            if tdee:
+                if plan['direction'] == 'lose':
+                    k = max(tdee - rate * 1100, floor, tdee * (1 - W_MAX_DEFICIT_PCT))
+                else:
+                    k = tdee + rate * 1100
+                out['suggested_kcal'] = int(round(k / 10) * 10)
+            out['suggested_rate'] = rate
+            if rate > 0.05:
+                out['eta_new'] = (date.today() + timedelta(days=round(abs(w - goal) / rate * 7))).isoformat()
+            return rate
+
+        if prog > cap * 1.15:
+            r2 = suggest(cap * 0.7)
+            out.update({'action': 'ease', 'title': 'Stai andando troppo in fretta',
+                        'text': f"Stai {verb} circa {abs(rate_obs):.2f} kg a settimana: oltre il massimo sicuro ({cap:.2f}). Rallenta a circa {r2:.2f} kg a settimana: perdi meno muscolo e tieni piu' energia."})
+        elif prog < -0.05:
+            out.update({'action': 'recheck', 'title': 'Il peso va nella direzione opposta',
+                        'text': ("Il peso sale invece di scendere" if plan['direction'] == 'lose' else "Il peso scende invece di salire") +
+                                f" (circa {abs(rate_obs):.2f} kg a settimana). Controlla di aver registrato tutti i pasti" +
+                                (f" (negli ultimi 14 giorni ne hai registrati {logged} giorni)" if logged < 12 else "") + " e che le pesate siano fatte alla stessa ora."})
+        elif prog < max(0.1 * planned, 0.04):
+            if logged < 9:
+                out.update({'action': 'recheck', 'title': 'Registra piu\' pasti per capire',
+                            'text': f"Il peso e' praticamente fermo, ma negli ultimi 14 giorni hai registrato i pasti solo {logged} giorni: senza dati non posso dire se mangi di piu' di quanto pensi o se il metabolismo si e' adattato."})
+            elif planned >= cap * 0.8:
+                out.update({'action': 'steady', 'title': 'Peso fermo, ma sei gia\' al massimo sicuro',
+                            'text': "Il peso non si muove da un paio di settimane e il tuo ritmo e' gia' vicino al massimo sicuro: non spingere oltre. Controlla porzioni e movimento, dai tempo altre 2 settimane e, se serve, sposta la data."})
+            else:
+                r2 = suggest(min(cap * 0.8, planned + 0.15))
+                out.update({'action': 'push', 'title': 'Puoi azzardare un po\' di piu\'',
+                            'text': f"Il peso e' fermo con il ritmo attuale ({planned:.2f} kg a settimana) e hai registrato i pasti. Puoi spingere un po' di piu': circa {r2:.2f} kg a settimana, restando sotto il massimo sicuro ({cap:.2f})."})
+        elif prog >= 0.8 * planned and prog <= 1.2 * planned:
+            if planned < cap * 0.6 and logged >= 9:
+                r2 = suggest(max(planned * 1.4, planned + 0.1))
+                out.update({'action': 'push', 'title': 'Vai a regime: puoi azzardare di piu\'',
+                            'text': f"Stai andando esattamente come previsto ({abs(rate_obs):.2f} kg a settimana) e hai margine: puoi alzare a circa {r2:.2f} kg a settimana (il massimo sicuro e' {cap:.2f})."})
+            else:
+                out.update({'action': 'steady', 'title': 'Sei a regime',
+                            'text': f"Stai {verb} {abs(rate_obs):.2f} kg a settimana, come da piano. Tieni questo ritmo: e' quello che si mantiene."})
+        elif prog > 1.2 * planned:
+            out.update({'action': 'steady', 'title': 'Vai piu\' veloce del previsto',
+                        'text': f"Stai {verb} {abs(rate_obs):.2f} kg a settimana, piu' del piano ({planned:.2f}). Va bene finche' ti senti in forze: non serve spingere, e se sei stanco rallenta."})
+        else:
+            if planned < cap * 0.7 and logged >= 9:
+                r2 = suggest(min(cap * 0.8, planned + 0.12))
+                out.update({'action': 'push', 'title': 'Piu\' lento del piano: puoi alzare un po\'',
+                            'text': f"Stai {verb} {abs(rate_obs):.2f} kg a settimana contro {planned:.2f} previsti. Puoi alzare il ritmo a circa {r2:.2f} (ancora sicuro) oppure accettare una data piu' lontana."})
+            else:
+                out.update({'action': 'steady', 'title': 'Un po\' piu\' lento, ma gia\' vicino al massimo',
+                            'text': f"Stai {verb} {abs(rate_obs):.2f} kg a settimana contro {planned:.2f} previsti. Sei gia' vicino al massimo sicuro: meglio spostare un po' la data che spingere."})
+        return out
+
     def _weight_summary(user):
         rows = _weight_rows(user.id)
         trend = _trend_values(rows)
         out = {
             'entries': [{'id': r.id, 'date': r.date.isoformat(), 'weight': r.weight_kg, 'trend': trend[i]} for i, r in enumerate(rows)],
             'profile': {'height_cm': user.height_cm, 'sex': user.sex, 'goal_kg': user.weight_goal_kg,
-                        'goal_date': user.goal_date.isoformat() if user.goal_date else None, 'goal_rate': user.goal_rate,
+                        'goal_date': user.goal_date.isoformat() if user.goal_date else None, 'goal_rate': user.goal_rate, 'birth_year': user.birth_year,
                         'auto_plan': user.auto_plan is not False, 'calorie_goal': user.calorie_goal},
             'alerts': [], 'plan': None, 'prediction': None
         }
@@ -4258,6 +4470,7 @@ Rispondi SOLO con JSON, niente altro:
             plan = _weight_plan(user, w)
             out['plan'] = plan
             out['track'] = _weight_track(user, rows, trend, plan)
+            out['advice'] = _weight_advice(user, rows, trend, plan)
             goal = user.weight_goal_kg
             # previsione sul ritmo REALE osservato
             if plan.get('blocked'):
@@ -4299,6 +4512,9 @@ Rispondi SOLO con JSON, niente altro:
                 parts.append('verdetto sul piano: ' + vd['text'])
             if tk and tk.get('message'):
                 parts.append('come va: ' + tk['label'] + '. ' + tk['message'])
+            ad = sm.get('advice')
+            if ad and ad.get('text') and ad.get('action') != 'wait':
+                parts.append('consiglio dal trend: ' + ad['title'] + '. ' + ad['text'])
         except Exception as e:
             print(f'weight note error: {e}')
         return ("\n\n--- PESO ---\n" + " | ".join(parts) +
@@ -4377,6 +4593,10 @@ Rispondi SOLO con JSON, niente altro:
             current_user.height_cm = int(h) if 120 <= h <= 230 else None
         if data.get('sex') in ('m', 'f'):
             current_user.sex = data['sex']
+        if data.get('birth_year'):
+            by = int(_num(data.get('birth_year'), 0, 3000, 0))
+            if 1920 <= by <= datetime.now().year - 10:
+                current_user.birth_year = by
         if 'goal_kg' in data:
             g = _num(data.get('goal_kg'), 0, 300, 0)
             new_goal = round(g, 1) if 30 <= g <= 300 else None
@@ -4388,12 +4608,16 @@ Rispondi SOLO con JSON, niente altro:
                 current_user.goal_start_kg = _trend_values(rws)[-1] if rws else None
                 current_user.goal_start_date = date.today() if rws else None
             current_user.weight_goal_kg = new_goal
+        date_warning = None
         if 'goal_date' in data:
             try:
                 gd = datetime.strptime(data['goal_date'], '%Y-%m-%d').date() if data.get('goal_date') else None
             except Exception:
                 gd = None
-            current_user.goal_date = gd if (gd and gd > date.today()) else None
+            if gd and gd < date.today():
+                date_warning = "La data scelta e' gia' passata: scegline una futura."
+                gd = None
+            current_user.goal_date = gd
         if 'goal_rate' in data:
             r = _num(data.get('goal_rate'), 0, 2, 0)
             current_user.goal_rate = round(r, 2) if r > 0 else None
@@ -4403,6 +4627,7 @@ Rispondi SOLO con JSON, niente altro:
         applied = _auto_apply_plan(current_user)
         out = _weight_summary(current_user)
         out['plan_applied'] = applied
+        out['date_warning'] = date_warning
         return jsonify(out)
 
     @app.route('/api/weight/import-garmin', methods=['POST'])
@@ -4466,6 +4691,32 @@ Rispondi SOLO con JSON, niente altro:
         db.session.commit()
         result['plan_applied'] = _auto_apply_plan(current_user)
         return jsonify({'success': True, **result})
+
+    @app.route('/api/weight/preview', methods=['POST'])
+    @token_required
+    def weight_preview(current_user):
+        """Calcola verdetto, previsione e calorie per un obiettivo IPOTETICO, senza salvare niente."""
+        from types import SimpleNamespace
+        rows = _weight_rows(current_user.id, 120)
+        if not rows:
+            return jsonify({'error': 'Inserisci prima almeno una pesata'}), 400
+        data = request.get_json() or {}
+        g = _num(data.get('goal_kg'), 0, 300, 0)
+        if not (30 <= g <= 300):
+            return jsonify({'error': 'Peso obiettivo non valido'}), 400
+        gd = None
+        if data.get('goal_date'):
+            try:
+                gd = datetime.strptime(data['goal_date'], '%Y-%m-%d').date()
+            except Exception:
+                gd = None
+        rate = _num(data.get('goal_rate'), 0, 2, 0)
+        sim = SimpleNamespace(id=current_user.id, height_cm=current_user.height_cm, sex=current_user.sex, birth_year=current_user.birth_year,
+                              weight_goal_kg=round(g, 1), goal_date=gd, goal_rate=(round(rate, 2) if rate > 0 else None))
+        w = _trend_values(rows)[-1]
+        plan = _weight_plan(sim, w)
+        return jsonify({'current_kg': round(w, 1), 'goal_kg': round(g, 1), 'plan': plan,
+                        'missing': [n for n, v in (('altezza', current_user.height_cm), ('sesso', current_user.sex), ('anno di nascita', current_user.birth_year)) if not v]})
 
     @app.route('/api/weight/apply-plan', methods=['POST'])
     @token_required

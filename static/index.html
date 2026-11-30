@@ -3335,7 +3335,7 @@
                     if (res.ok) {
                         const d = await res.json();
                         setData(d);
-                        setForm(f => f || { height_cm: d.profile.height_cm || '', sex: d.profile.sex || '', goal_kg: d.profile.goal_kg || '', goal_date: d.profile.goal_date || '', goal_rate: d.profile.goal_rate || '' });
+                        setForm(f => f || { height_cm: d.profile.height_cm || '', birth_year: d.profile.birth_year || '', sex: d.profile.sex || '', goal_kg: d.profile.goal_kg || '', goal_date: d.profile.goal_date || '', goal_rate: d.profile.goal_rate || '' });
                     }
                 } catch {}
                 setLoading(false);
@@ -3386,13 +3386,13 @@
                 if (lines.length === 0) return { title: 'Piano ricalcolato: nessuna differenza', lines: ['Questo valore non cambia il piano. Le calorie dipendono dal ritmo (o dalla data), non dal peso obiettivo: il peso obiettivo cambia solo il giorno di arrivo. Prova a cambiare ritmo o data.'], neutral: true };
                 return { title: 'Piano ricalcolato', lines };
             };
-            const profileToForm = (pr) => ({ height_cm: pr.height_cm || '', sex: pr.sex || '', goal_kg: pr.goal_kg || '', goal_date: pr.goal_date || '', goal_rate: pr.goal_rate || '' });
+            const profileToForm = (pr) => ({ height_cm: pr.height_cm || '', birth_year: pr.birth_year || '', sex: pr.sex || '', goal_kg: pr.goal_kg || '', goal_date: pr.goal_date || '', goal_rate: pr.goal_rate || '' });
             const saveGoal = async () => {
                 setPlanMsg('');
                 try {
-                    const body = { height_cm: form.height_cm || 0, sex: form.sex, goal_kg: form.goal_kg || 0, goal_date: form.goal_date || '', goal_rate: form.goal_rate || 0 };
+                    const body = { height_cm: form.height_cm || 0, birth_year: form.birth_year || 0, sex: form.sex, goal_kg: form.goal_kg || 0, goal_date: form.goal_date || '', goal_rate: form.goal_rate || 0 };
                     const res = await fetch(`${API}/api/weight/profile`, { method: 'PUT', headers: H, body: JSON.stringify(body) });
-                    if (res.ok) { const r = await res.json(); setPlanDiff(comparePlans(data && data.plan, r.plan)); clearTimeout(diffTimer.current); diffTimer.current = setTimeout(() => setPlanDiff(null), 20000); setData(r); setForm(profileToForm(r.profile)); setPlanMsg(r.plan_applied ? `Piano aggiornato ✓ Obiettivi del Food impostati: ${r.plan_applied} kcal` : 'Piano aggiornato'); } else { let why = ''; try { why = (await res.json()).error || ''; } catch {} setPlanDiff({ title: 'Non sono riuscito a ricalcolare', lines: [`Errore ${res.status}${why ? ': ' + why : ''}. Riprova, oppure aggiorna l'app (Profilo mostra la versione).`], warn: true }); setPlanMsg('Errore nel salvataggio'); }
+                    if (res.ok) { const r = await res.json(); setPlanDiff(r.date_warning ? { title: 'Data non valida', lines: [r.date_warning], warn: true } : comparePlans(data && data.plan, r.plan)); clearTimeout(diffTimer.current); diffTimer.current = setTimeout(() => setPlanDiff(null), 20000); setData(r); setForm(profileToForm(r.profile)); setPlanMsg(r.plan_applied ? `Piano aggiornato ✓ Obiettivi del Food impostati: ${r.plan_applied} kcal` : 'Piano aggiornato'); } else { let why = ''; try { why = (await res.json()).error || ''; } catch {} setPlanDiff({ title: 'Non sono riuscito a ricalcolare', lines: [`Errore ${res.status}${why ? ': ' + why : ''}. Riprova, oppure aggiorna l'app (Profilo mostra la versione).`], warn: true }); setPlanMsg('Errore nel salvataggio'); }
                 } catch { setPlanMsg('Errore di connessione'); }
             };
             // Il piano si ricalcola da solo appena cambi un parametro (dopo una breve pausa), senza dover premere nulla
@@ -3401,7 +3401,8 @@
                 if (!form || !data) return;
                 if (JSON.stringify(form) === JSON.stringify(profileToForm(data.profile))) return;      // niente di nuovo da salvare
                 const h = parseInt(form.height_cm), g = parseFloat(form.goal_kg);
-                if ((form.height_cm && !(h >= 120 && h <= 230)) || (form.goal_kg && !(g >= 30 && g <= 300))) return;   // valore ancora incompleto
+                const by = parseInt(form.birth_year);
+                if ((form.height_cm && !(h >= 120 && h <= 230)) || (form.goal_kg && !(g >= 30 && g <= 300)) || (form.birth_year && !(by >= 1920 && by <= new Date().getFullYear() - 10))) return;   // valore ancora incompleto
                 clearTimeout(saveTimer.current);
                 saveTimer.current = setTimeout(() => { setPlanMsg('Ricalcolo...'); saveGoal(); }, 700);
                 return () => clearTimeout(saveTimer.current);
@@ -3570,6 +3571,7 @@
                                     <>
                                         <div className="grid grid-cols-2 gap-2">
                                             <label className="text-xs text-[var(--text-muted)]">Altezza (cm)<input type="number" value={form.height_cm} onChange={e => setForm({ ...form, height_cm: e.target.value })} className="input-modern w-full px-3 py-2 mt-1 text-base" placeholder="175" /></label>
+                                            <label className="text-xs text-[var(--text-muted)]">Anno di nascita<input type="number" value={form.birth_year} onChange={e => setForm({ ...form, birth_year: e.target.value })} className="input-modern w-full px-3 py-2 mt-1 text-base" placeholder="1988" /></label>
                                             <div className="text-xs text-[var(--text-muted)]">Sesso (per il metabolismo)
                                                 <div className="grid grid-cols-2 gap-2 mt-1">
                                                     {[['m', 'Uomo'], ['f', 'Donna']].map(([id, lb]) => <button key={id} onClick={() => setForm({ ...form, sex: id })} className={`py-2 rounded-xl text-sm font-semibold border ${form.sex === id ? 'border-[var(--accent-green)] bg-[var(--accent-green-dim)] text-[var(--accent-green)]' : 'border-[var(--border)] text-[var(--text-secondary)]'}`}>{lb}</button>)}
@@ -3746,9 +3748,39 @@
         
         // ==================== PROFILE VIEW ====================
         
+        const ChangePasswordCard = ({ token }) => {
+            const [f, setF] = useState({ current: '', password: '', again: '' });
+            const [msg, setMsg] = useState('');
+            const [open, setOpen] = useState(false);
+            const go = async () => {
+                if (f.password.length < 8) { setMsg('La nuova password deve avere almeno 8 caratteri'); return; }
+                if (f.password !== f.again) { setMsg('Le due password non coincidono'); return; }
+                try {
+                    const res = await fetch(`${API}/api/password/change`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` }, body: JSON.stringify({ current: f.current, password: f.password }) });
+                    const d = await res.json();
+                    if (res.ok) { setMsg('Password cambiata ✓'); setF({ current: '', password: '', again: '' }); }
+                    else setMsg(d.error || 'Errore');
+                } catch { setMsg('Errore di connessione'); }
+            };
+            return (
+                <div className="glass p-5 mb-4">
+                    <button onClick={() => setOpen(!open)} className="w-full flex items-center justify-between"><h3 className="font-semibold text-sm">🔑 Cambia password</h3><span className="text-xs text-[var(--text-muted)]">{open ? 'chiudi' : 'apri'}</span></button>
+                    {open && (
+                        <div className="space-y-3 mt-3">
+                            <input type="password" value={f.current} onChange={e => setF({ ...f, current: e.target.value })} className="input-modern w-full px-3 py-2 text-sm" placeholder="Password attuale" />
+                            <input type="password" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} className="input-modern w-full px-3 py-2 text-sm" placeholder="Nuova password (min. 8 caratteri)" />
+                            <input type="password" value={f.again} onChange={e => setF({ ...f, again: e.target.value })} className="input-modern w-full px-3 py-2 text-sm" placeholder="Ripeti la nuova password" />
+                            {msg && <div className="text-xs">{msg}</div>}
+                            <button onClick={go} className="btn-primary w-full py-3 text-sm">Cambia password</button>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
         const ProfileView = ({ onLogout }) => {
             const { token, user, setUser, refresh, isRefreshing, lastSync } = useApp();
-            const [form, setForm] = useState({ name: user?.name || '', birth_year: user?.birth_year || '' });
+            const [form, setForm] = useState({ name: user?.name || '', birth_year: user?.birth_year || '', height_cm: user?.height_cm || '', sex: user?.sex || '' });
             const [saving, setSaving] = useState(false);
             const [syncing, setSyncing] = useState(false);
             const [syncProgress, setSyncProgress] = useState('');
@@ -3762,7 +3794,7 @@
             const [dietMsg, setDietMsg] = useState('');
             useEffect(() => {
                 fetch(`${API}/api/profile`, { headers: { 'Authorization': `Bearer ${token}` } })
-                    .then(r => r.ok ? r.json() : null).then(d => { if (d) { setDiet(d.diet || 'omnivore'); setFoodNotes(d.food_restrictions || ''); } }).catch(() => {});
+                    .then(r => r.ok ? r.json() : null).then(d => { if (d) { setDiet(d.diet || 'omnivore'); setFoodNotes(d.food_restrictions || ''); setForm(f => ({ ...f, name: d.name || f.name, birth_year: d.birth_year || f.birth_year, height_cm: d.height_cm || '', sex: d.sex || '' })); } }).catch(() => {});
             }, [token]);
             const saveDiet = async () => {
                 setDietMsg('');
@@ -3785,7 +3817,7 @@
             const save = async () => {
                 setSaving(true);
                 try {
-                    const res = await fetch(`${API}/api/profile`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` }, body: JSON.stringify({ name: form.name, birth_year: parseInt(form.birth_year) }) });
+                    const res = await fetch(`${API}/api/profile`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` }, body: JSON.stringify({ name: form.name, birth_year: parseInt(form.birth_year), height_cm: parseInt(form.height_cm) || null, sex: form.sex || null }) });
                     if (res.ok) { const updated = { ...user, name: form.name, birth_year: parseInt(form.birth_year) }; localStorage.setItem('user', JSON.stringify(updated)); setUser(updated); }
                 } catch {}
                 setSaving(false);
@@ -3858,11 +3890,18 @@
                                 <h3 className="font-semibold text-sm mb-3">Informazioni</h3>
                                 <div className="space-y-3">
                                     <input type="text" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} className="input-modern w-full px-3 py-2 text-sm" placeholder="Nome" />
-                                    <input type="number" value={form.birth_year} onChange={e => setForm({ ...form, birth_year: e.target.value })} className="input-modern w-full px-3 py-2 text-sm" placeholder="Anno nascita" />
+                                    <input type="number" value={form.birth_year} onChange={e => setForm({ ...form, birth_year: e.target.value })} className="input-modern w-full px-3 py-2 text-sm" placeholder="Anno di nascita (es. 1988)" />
+                                    <input type="number" value={form.height_cm} onChange={e => setForm({ ...form, height_cm: e.target.value })} className="input-modern w-full px-3 py-2 text-sm" placeholder="Altezza in cm (es. 175)" />
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {[['m', 'Uomo'], ['f', 'Donna']].map(([id, lb]) => <button key={id} type="button" onClick={() => setForm({ ...form, sex: id })} className={`py-2 rounded-xl text-sm font-semibold border ${form.sex === id ? 'border-[var(--accent-green)] bg-[var(--accent-green-dim)] text-[var(--accent-green)]' : 'border-[var(--border)] text-[var(--text-secondary)]'}`}>{lb}</button>)}
+                                    </div>
+                                    <p className="text-xs text-[var(--text-muted)]">Altezza, sesso e anno di nascita servono a stimare il tuo fabbisogno di calorie nel piano peso.</p>
                                     <button onClick={save} disabled={saving} className="btn-primary w-full py-3 text-sm">{saving ? 'Salvataggio...' : 'Salva'}</button>
                                 </div>
                             </div>
                             
+                            <ChangePasswordCard token={token} />
+
                             <div className="glass p-5 mb-4">
                                 <h3 className="font-semibold text-sm mb-3">🎨 Aspetto <span className="text-[10px] font-normal text-[var(--text-muted)] ml-2">versione {window.__appVersion || '—'}</span></h3>
                                 <div className="flex gap-2">
@@ -3975,12 +4014,86 @@
                             <input type="password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} className="input-modern w-full px-4 py-3" placeholder="Password" required />
                         </div>
                         <button type="submit" disabled={loading} className="btn-primary w-full py-4 mb-4">{loading ? 'Accesso...' : 'Accedi'}</button>
+                        <p className="text-center text-sm mb-3"><button type="button" onClick={() => onNavigate('forgot')} className="text-[var(--accent-green)]">Password dimenticata?</button></p>
                         <p className="text-center text-sm text-[var(--text-muted)]">Non hai un account? <button type="button" onClick={() => onNavigate('register')} className="text-[var(--accent-green)]">Registrati</button></p>
                     </form>
                 </div>
             );
         };
         
+        const ForgotPage = ({ onNavigate }) => {
+            const [email, setEmail] = useState('');
+            const [msg, setMsg] = useState('');
+            const [error, setError] = useState('');
+            const [loading, setLoading] = useState(false);
+            const submit = async (e) => {
+                e.preventDefault(); setLoading(true); setError(''); setMsg('');
+                try {
+                    const res = await fetch(`${API}/api/password/forgot`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+                    const d = await res.json();
+                    if (res.ok) setMsg("Se l'email e' registrata, ti abbiamo mandato un link. Controlla anche lo spam: vale 30 minuti.");
+                    else setError(d.error || 'Errore');
+                } catch { setError('Errore di connessione'); }
+                setLoading(false);
+            };
+            return (
+                <div className="h-full flex items-center justify-center p-6 bg-gradient-hero">
+                    <form onSubmit={submit} className="w-full max-w-sm slide-up">
+                        <div className="text-center mb-6"><div className="text-4xl mb-3">🔑</div><h1 className="text-2xl font-bold font-display gradient-text">Recupera password</h1><p className="text-sm text-[var(--text-muted)] mt-2">Scrivi la tua email: ti mandiamo un link per sceglierne una nuova.</p></div>
+                        {error && <div className="glass border-[var(--accent-red)] p-3 mb-4 text-[var(--accent-red)] text-sm text-center">{error}</div>}
+                        {msg && <div className="glass p-3 mb-4 text-sm text-center">{msg}</div>}
+                        <input type="email" value={email} onChange={e => setEmail(e.target.value)} className="input-modern w-full px-4 py-3 mb-4" placeholder="Email" required />
+                        <button type="submit" disabled={loading} className="btn-primary w-full py-4 mb-4">{loading ? 'Invio...' : 'Invia link'}</button>
+                        <p className="text-center text-sm"><button type="button" onClick={() => onNavigate('login')} className="text-[var(--accent-green)]">Torna al login</button></p>
+                    </form>
+                </div>
+            );
+        };
+
+        const ResetPage = ({ resetToken, onNavigate }) => {
+            const [pw, setPw] = useState('');
+            const [pw2, setPw2] = useState('');
+            const [error, setError] = useState('');
+            const [done, setDone] = useState(false);
+            const [loading, setLoading] = useState(false);
+            const submit = async (e) => {
+                e.preventDefault(); setError('');
+                if (pw.length < 8) { setError('Almeno 8 caratteri'); return; }
+                if (pw !== pw2) { setError('Le due password non coincidono'); return; }
+                setLoading(true);
+                try {
+                    const res = await fetch(`${API}/api/password/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: resetToken, password: pw }) });
+                    const d = await res.json();
+                    if (res.ok) { setDone(true); window.history.replaceState({}, '', '/'); }
+                    else setError(d.error || 'Errore');
+                } catch { setError('Errore di connessione'); }
+                setLoading(false);
+            };
+            return (
+                <div className="h-full flex items-center justify-center p-6 bg-gradient-hero">
+                    <form onSubmit={submit} className="w-full max-w-sm slide-up">
+                        <div className="text-center mb-6"><div className="text-4xl mb-3">🔑</div><h1 className="text-2xl font-bold font-display gradient-text">Nuova password</h1></div>
+                        {error && <div className="glass border-[var(--accent-red)] p-3 mb-4 text-[var(--accent-red)] text-sm text-center">{error}</div>}
+                        {done ? (
+                            <div>
+                                <div className="glass p-3 mb-4 text-sm text-center">Password aggiornata ✓</div>
+                                <button type="button" onClick={() => onNavigate('login')} className="btn-primary w-full py-4">Vai al login</button>
+                            </div>
+                        ) : (
+                            <div>
+                                <div className="space-y-3 mb-5">
+                                    <input type="password" value={pw} onChange={e => setPw(e.target.value)} className="input-modern w-full px-4 py-3" placeholder="Nuova password (min. 8 caratteri)" required />
+                                    <input type="password" value={pw2} onChange={e => setPw2(e.target.value)} className="input-modern w-full px-4 py-3" placeholder="Ripeti la password" required />
+                                </div>
+                                <button type="submit" disabled={loading} className="btn-primary w-full py-4 mb-4">{loading ? 'Salvo...' : 'Salva password'}</button>
+                                <p className="text-center text-sm"><button type="button" onClick={() => onNavigate('forgot')} className="text-[var(--accent-green)]">Richiedi un nuovo link</button></p>
+                            </div>
+                        )}
+                    </form>
+                </div>
+            );
+        };
+
         const RegisterPage = ({ onNavigate }) => {
             const [form, setForm] = useState({ email: '', password: '', name: '', birth_year: '' });
             const [error, setError] = useState('');
@@ -4757,9 +4870,12 @@
             const [page, setPage] = useState('loading');
             const [token, setToken] = useState(null);
             const [user, setUser] = useState(null);
+            const [resetToken, setResetToken] = useState(null);
             
             // Simple startup - just check localStorage
             useEffect(() => {
+                const rt = new URLSearchParams(window.location.search).get('reset');
+                if (rt) { setResetToken(rt); setPage('reset'); return; }
                 const storedToken = localStorage.getItem('token');
                 const storedUser = localStorage.getItem('user');
                 
@@ -4833,6 +4949,8 @@
                     {page === 'landing' && <LandingPage onNavigate={setPage} />}
                     {page === 'login' && <LoginPage onNavigate={setPage} onLogin={handleLogin} />}
                     {page === 'register' && <RegisterPage onNavigate={setPage} />}
+                    {page === 'forgot' && <ForgotPage onNavigate={setPage} />}
+                    {page === 'reset' && <ResetPage resetToken={resetToken} onNavigate={setPage} />}
                     {page === 'setup' && <SetupPage token={token} onComplete={handleSetupComplete} />}
                     {page === 'dashboard' && <Dashboard token={token} user={user} onLogout={handleLogout} onUserUpdate={setUser} />}
                 </div>
