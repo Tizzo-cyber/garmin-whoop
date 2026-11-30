@@ -166,17 +166,32 @@ def create_app():
 
     _reset_calls = {}
 
-    def _send_mail(to, subject, html, text):
+    def _send_mail(to, subject, html, text, idem=None):
         """Invia una email: Resend (RESEND_API_KEY) oppure SMTP (SMTP_HOST). Ritorna True se inviata."""
         sender = os.environ.get('MAIL_FROM', 'SENSEI <onboarding@resend.dev>')
         key = os.environ.get('RESEND_API_KEY')
         try:
             if key:
-                r = requests.post('https://api.resend.com/emails', headers={'Authorization': 'Bearer ' + key},
-                                  json={'from': sender, 'to': [to], 'subject': subject, 'html': html, 'text': text}, timeout=15)
-                if r.status_code >= 300:
+                import time as _t
+                hdr = {'Authorization': 'Bearer ' + key}
+                if idem:
+                    hdr['Idempotency-Key'] = idem
+                for attempt in range(3):
+                    try:
+                        r = requests.post('https://api.resend.com/emails', headers=hdr,
+                                          json={'from': sender, 'to': [to], 'subject': subject, 'html': html, 'text': text}, timeout=15)
+                    except requests.RequestException as e:
+                        print('[MAIL] rete:', e)
+                        _t.sleep(1 + attempt)
+                        continue
+                    if r.status_code < 300:
+                        return True
                     print('[MAIL] Resend errore', r.status_code, r.text[:200])
-                return r.status_code < 300
+                    if r.status_code == 429 or r.status_code >= 500:
+                        _t.sleep(min(float(r.headers.get('retry-after', 1 + attempt)), 5))
+                        continue
+                    return False
+                return False
             host = os.environ.get('SMTP_HOST')
             if host:
                 import smtplib
@@ -230,7 +245,7 @@ def create_app():
             html = (f"<p>Ciao,</p><p>per scegliere una nuova password SENSEI clicca qui (il link vale 30 minuti):</p>"
                     f"<p><a href=\"{link}\" style=\"background:#C6FF1A;color:#0B0D10;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:700\">Scegli nuova password</a></p>"
                     f"<p style=\"color:#666;font-size:13px\">Se non l'hai chiesto tu, ignora questa email.</p>")
-            _send_mail(user.email, 'SENSEI: reimposta la password', html, text)
+            _send_mail(user.email, 'SENSEI: reimposta la password', html, text, idem=f'pwreset-{user.id}-{tok[-24:]}')
         return jsonify({'message': 'Se l\'email esiste, ti abbiamo inviato un link.'})
 
     @app.route('/api/password/reset', methods=['POST'])
