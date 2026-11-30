@@ -4765,6 +4765,138 @@ REGOLE:
             'tips': [str(t)[:240] for t in (parsed.get('tips') or [])[:4] if str(t).strip()],
         })
 
+    # ========== CONSIGLIO DELLO CHEF: ho fame, cosa mangio adesso ==========
+
+    CHEF_SHARES = {'colazione': 0.20, 'pranzo': 0.35, 'merenda': 0.08, 'cena': 0.35}
+    MEAL_IT = {'breakfast': 'colazione', 'lunch': 'pranzo', 'snack': 'merenda', 'dinner': 'cena'}
+
+    def _chef_context(user):
+        """Quanto ha mangiato, quanto resta, e quanto tenere da parte per i pasti che devono ancora arrivare."""
+        base = _menu_context(user)
+        now = _local_now()
+        hf = now.hour + now.minute / 60
+        if hf < 10.5:
+            occ, after = 'colazione', ['pranzo', 'merenda', 'cena']
+        elif hf < 12.5:
+            occ, after = 'spuntino di meta\' mattina', ['pranzo', 'merenda', 'cena']
+        elif hf < 14.5:
+            occ, after = 'pranzo', ['merenda', 'cena']
+        elif hf < 17.5:
+            occ, after = 'merenda', ['cena']
+        elif hf < 21:
+            occ, after = 'cena', []
+        else:
+            occ, after = 'spuntino serale', []
+        logged = {MEAL_IT.get(e.meal_type) for e in FoodEntry.query.filter_by(user_id=user.id, date=date.today()).all()}
+        after = [m for m in after if m not in logged]
+        goal = base['goal_kcal']
+        reserve = round(sum(CHEF_SHARES[m] for m in after) * goal / 10) * 10
+        budget = max(0, base['remaining_kcal'] - reserve)
+        base.update({'occasion': occ, 'meals_after': after, 'reserve_kcal': reserve, 'budget_kcal': budget,
+                     'mode': 'minimo' if budget < 120 else 'normale', 'hour_float': round(hf, 2)})
+        return base
+
+    CHEF_SYSTEM = """Sei uno chef nutrizionista pratico e simpatico. Ti dicono 'ho fame': guardi cosa ha gia' mangiato oggi, quante calorie gli restano e quali pasti devono ancora arrivare, e proponi 3 idee che lo SAZIANO. Rispondi SOLO con un oggetto JSON valido.
+Formato:
+{"hunger_read": "una frase su cosa vedi (calorie mangiate, cosa resta, cosa viene dopo)",
+ "strategy": "come lo sazi in pratica (volume, proteine, fibre, temperatura, masticare...), in 1-2 frasi",
+ "ideas": [{"name": "nome appetitoso", "time_min": minuti di preparazione,
+    "ingredients": [{"item": "ingrediente", "qty": "quantita' in grammi o pezzi"}],
+    "steps": ["passaggio breve", "max 4 passaggi"],
+    "est": {"kcal": numero, "protein": g, "carbs": g, "fat": g},
+    "why_it_fills": "perche' sazia con queste calorie, in una frase", "swap": "variante se manca un ingrediente o se vuole piu' dolce/salato"}],
+ "if_still_hungry": "cosa fare se dopo 20 minuti ha ancora fame",
+ "dinner_note": "se un pasto deve ancora arrivare: cosa tenere presente per quello (altrimenti vuoto)"}
+REGOLE:
+- La dieta e le allergie sono ASSOLUTE: non proporre MAI ingredienti che le violano.
+- Rispetta il BUDGET indicato per questo momento: le idee devono stare dentro (al massimo un 15% sopra). Se e' una merenda e la cena deve ancora arrivare, tieni da parte le calorie per la cena: non mangiare quelle della cena adesso.
+- Modalita' 'minimo' (poche calorie rimaste): proponi idee che saziano con pochissimo (circa 40-120 kcal): tanto volume e acqua (verdure, zuppe e brodi, insalate croccanti), proteine magre, fibre, cose calde o da masticare a lungo, bevande calde. Senza colpevolizzare e senza dire che deve mangiare di meno: dai trucchi concreti.
+- Se invece il budget e' ampio, proponi qualcosa di piu' completo e piacevole, e rispetta la voglia indicata (salato, dolce, caldo, fresco, croccante).
+- Se ha detto cosa ha in casa, usa quello. Altrimenti ingredienti comuni in Italia o Svizzera. Quantita' in grammi, tempi realistici rispetto al tempo che ha.
+- Se la 'fame' e' piu' voglia che fame (nervosa, noia, stress), dillo con garbo in strategy e proponi anche un modo per distinguere o una pausa di 10 minuti, senza moralismi.
+- Non consigliare mai di saltare pasti, digiunare o mangiare troppo poco: se e' sera tardi e ha mangiato davvero poco rispetto all'obiettivo, di' che e' giusto mangiare qualcosa di sostanzioso.
+- Stime di calorie approssimate. Scrivi in italiano."""
+
+    @app.route('/api/food/chef/context', methods=['GET'])
+    @token_required
+    def food_chef_context(current_user):
+        return jsonify(_chef_context(current_user))
+
+    @app.route('/api/food/chef', methods=['POST'])
+    @token_required
+    def food_chef(current_user):
+        """Consiglio dello chef: idee per saziarti adesso, dentro il budget che ti resta."""
+        if not openai_client:
+            return jsonify({'error': 'OpenAI non configurato'}), 500
+        import time
+        now_t = time.time()
+        calls = [t for t in _photo_calls.get(current_user.id, []) if now_t - t < 3600]
+        if len(calls) >= 60:
+            return jsonify({'error': "Troppe richieste in un'ora, riprova piu' tardi"}), 429
+        data = request.get_json() or {}
+        hunger = data.get('hunger') if data.get('hunger') in ('poca', 'tanta', 'lupo', 'voglia') else 'tanta'
+        craving = data.get('craving') if data.get('craving') in ('salato', 'dolce', 'caldo', 'fresco', 'croccante', 'tutto') else 'tutto'
+        place = data.get('place') if data.get('place') in ('casa', 'ufficio', 'fuori') else 'casa'
+        time_min = int(_num(data.get('time_min'), 1, 120, 15))
+        ingredients = (data.get('ingredients') or '')[:300]
+        ctx = _chef_context(current_user)
+        hunger_txt = {'poca': 'ha un po\' di fame', 'tanta': 'ha parecchia fame', 'lupo': 'ha una fame da lupi', 'voglia': 'dice che ha fame ma pare piu\' una voglia (nervosa, noia o stress)'}[hunger]
+        text = (f"Dieta: {ctx['diet_label']}." + (f" Allergie o cibi che NON mangia: {ctx['restrictions']}." if ctx['restrictions'] else '') + "\n"
+                f"Ora: {ctx['time']}, e' il momento di: {ctx['occasion']}.\n"
+                f"Oggi ha gia' mangiato {ctx['eaten_kcal']} kcal e {ctx['eaten_protein']} g di proteine"
+                + (f": {', '.join(ctx['eaten_items'])}" if ctx['eaten_items'] else '') + ".\n"
+                f"Obiettivo giornaliero {ctx['goal_kcal']} kcal. Gli restano {ctx['remaining_kcal']} kcal.\n"
+                + (f"Pasti che devono ancora arrivare oggi: {', '.join(ctx['meals_after'])}: tieni da parte circa {ctx['reserve_kcal']} kcal per quelli.\n" if ctx['meals_after'] else "Non ci sono altri pasti previsti oggi.\n")
+                + f"BUDGET per questo momento: circa {ctx['budget_kcal']} kcal. Modalita': {ctx['mode']}.\n"
+                + (ctx['plan'] + "\n" if ctx['plan'] else '')
+                + f"Adesso {hunger_txt}. Gli va: {craving}. Si trova: {place}. Tempo a disposizione: {time_min} minuti.\n"
+                + (f"In casa ha: {ingredients}.\n" if ingredients else '')
+                + "Dammi 3 idee.")
+        try:
+            resp = openai_client.chat.completions.create(
+                model=MODEL_CHAT,
+                messages=[{"role": "system", "content": CHEF_SYSTEM + _diet_rule(current_user)}, {"role": "user", "content": text}],
+                response_format={"type": "json_object"}, max_tokens=1800, temperature=0.6)
+            raw = resp.choices[0].message.content or '{}'
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return jsonify({'error': f'Errore: {str(e)}'}), 500
+        calls.append(now_t)
+        _photo_calls[current_user.id] = calls
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            import re as _r3
+            m = _r3.search(r'\{.*\}', raw, _r3.S)
+            try:
+                parsed = json.loads(m.group(0)) if m else {}
+            except Exception:
+                parsed = {}
+        ideas, dropped = [], []
+        for it in (parsed.get('ideas') or [])[:3]:
+            if not isinstance(it, dict) or not str(it.get('name') or '').strip():
+                continue
+            ings = [{'item': str(g.get('item') or '')[:60], 'qty': str(g.get('qty') or '')[:30]} for g in (it.get('ingredients') or [])[:10] if isinstance(g, dict) and g.get('item')]
+            est = it.get('est') or {}
+            idea = {'name': str(it['name']).strip()[:90], 'time_min': int(_num(it.get('time_min'), 0, 180, 10)), 'ingredients': ings,
+                    'steps': [str(x)[:160] for x in (it.get('steps') or [])[:4] if str(x).strip()],
+                    'est': {'kcal': round(_num(est.get('kcal'), 0, 2500)), 'protein': round(_num(est.get('protein'), 0, 200), 1),
+                            'carbs': round(_num(est.get('carbs'), 0, 400), 1), 'fat': round(_num(est.get('fat'), 0, 200), 1)},
+                    'why_it_fills': str(it.get('why_it_fills') or '')[:220], 'swap': str(it.get('swap') or '')[:200]}
+            idea['over_budget'] = bool(ctx['budget_kcal'] >= 0 and idea['est']['kcal'] > ctx['budget_kcal'] * 1.15 + 20)
+            # rete di sicurezza: ingredienti che violano dieta o esclusioni
+            why = _diet_conflict(current_user, idea['name'] + ' ' + ' '.join(g['item'] for g in ings))
+            if why:
+                dropped.append({'name': idea['name'], 'why': why})
+            else:
+                ideas.append(idea)
+        return jsonify({
+            'context': ctx, 'hunger_read': str(parsed.get('hunger_read') or '')[:260], 'strategy': str(parsed.get('strategy') or '')[:320],
+            'ideas': ideas, 'dropped': dropped, 'if_still_hungry': str(parsed.get('if_still_hungry') or '')[:260],
+            'dinner_note': str(parsed.get('dinner_note') or '')[:260],
+        })
+
     @app.route('/api/food/photo/analyze', methods=['POST'])
     @token_required
     def food_photo_analyze(current_user):
