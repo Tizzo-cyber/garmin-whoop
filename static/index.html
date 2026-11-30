@@ -1996,6 +1996,27 @@
                 setItems(prev => prev.map((it, k) => k === i ? { ...it, name: nm, per100: { kcal: Number(r.calories) || 0, protein: Number(r.protein) || 0, carbs: Number(r.carbs) || 0, fat: Number(r.fat) || 0 }, variantLabel: undefined, variants: undefined, note: r.source === 'openfoodfacts' ? 'da Open Food Facts' : 'stima AI' } : it));
                 setSearchIdx(null); setSRes([]);
             };
+            // Cerca o scrivi un alimento da aggiungere (snack, bibite, qualsiasi cosa)
+            const [aQuery, setAQuery] = useState('');
+            const [aRes, setARes] = useState([]);
+            const [aBusy, setABusy] = useState(false);
+            const aTimer = useRef(null);
+            const runAdd = async (q, ai) => {
+                if (q.trim().length < 2) { setARes([]); return; }
+                setABusy(true);
+                try {
+                    const res = await fetch(`${API}/api/food/search?q=${encodeURIComponent(q)}${ai ? '&ai=1' : ''}`, { headers: { 'Authorization': `Bearer ${token}` } });
+                    if (res.ok) setARes((await res.json()).results || []);
+                } catch {}
+                setABusy(false);
+            };
+            const onAddInput = (v) => { setAQuery(v); clearTimeout(aTimer.current); aTimer.current = setTimeout(() => runAdd(v, false), 600); };
+            const pickAdd = (r) => {
+                const grams = Math.round(r.serving_g) || (kind === 'drink' ? 250 : kind === 'snack' ? 50 : 100);
+                const nm = (r.brand ? `${r.name} (${String(r.brand).split(',')[0]})` : r.name).slice(0, 80);
+                setItems(prev => [...prev, { name: nm, grams, unit: kind === 'drink' ? 'ml' : 'g', per100: { kcal: Number(r.calories) || 0, protein: Number(r.protein) || 0, carbs: Number(r.carbs) || 0, fat: Number(r.fat) || 0 }, confidence: 1, note: r.source === 'openfoodfacts' ? 'da Open Food Facts' : 'stima AI' }]);
+                setAQuery(''); setARes([]);
+            };
             const setVariant = (i, v, list) => setItems(prev => prev.map((it, k) => k === i ? { ...it, name: v.name, per100: v.per100, variantLabel: v.label, variants: list } : it));
             const setName = (i, name) => setItems(prev => prev.map((it, k) => k === i ? { ...it, name } : it));
             const removeItem = (i) => setItems(prev => prev.filter((_, k) => k !== i));
@@ -2275,7 +2296,26 @@
                                                     )}
                                                 </div>
                                             )}
-                                            <div className="text-xs text-[var(--text-muted)] mb-2">{kind === 'plate' ? 'Aggiungi bibite, snack o ciò che non si vede' : 'Scegli'}</div>
+                                            <div className="mb-3">
+                                                <div className="text-xs font-semibold text-[var(--text-secondary)] mb-1.5">Cerca o scrivi quello che hai {kind === 'drink' ? 'bevuto' : 'mangiato'}</div>
+                                                <input type="text" value={aQuery} onChange={e => onAddInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { clearTimeout(aTimer.current); runAdd(aQuery, false); } }} placeholder="es. Kinder Bueno, tiramisù, kombucha..." className="input-modern w-full px-3 py-2 text-sm" />
+                                                {aBusy && <div className="text-xs text-[var(--text-muted)] mt-1">Cerco...</div>}
+                                                {aRes.length > 0 && (
+                                                    <div className="mt-2 max-h-56 overflow-y-auto divide-y divide-[var(--border)] glass-solid px-3">
+                                                        {aRes.map((r, k) => (
+                                                            <button key={k} onClick={() => pickAdd(r)} className="w-full text-left py-2">
+                                                                <div className="text-sm font-semibold">{r.name}{r.brand ? <span className="font-normal text-[var(--text-muted)]"> · {String(r.brand).split(',')[0]}</span> : ''}</div>
+                                                                <div className="text-xs text-[var(--text-muted)]">{Math.round(r.calories)} kcal/100 {kind === 'drink' ? 'ml' : 'g'} · P {r.protein} · C {r.carbs} · G {r.fat}{r.serving_g ? ` · porzione ${r.serving_g}` : ''} · {r.source === 'openfoodfacts' ? 'Open Food Facts' : 'stima AI'}</div>
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                                {aQuery.trim().length >= 2 && !aBusy && (
+                                                    <button onClick={() => runAdd(aQuery, true)} className="mt-2 w-full btn-ghost py-2 rounded-xl text-sm flex items-center justify-center gap-2"><Ico n="Sparkles" /> Non lo trovi? Stima con AI «{aQuery.trim()}»</button>
+                                                )}
+                                                <div className="text-xs text-[var(--text-muted)] mt-1">La quantità la regoli dopo, con − e + sulla voce aggiunta.</div>
+                                            </div>
+                                            <div className="text-xs text-[var(--text-muted)] mb-2">{kind === 'plate' ? 'Oppure aggiungi al volo bibite, snack o ciò che non si vede' : 'Oppure scegli al volo'}</div>
                                             {EXTRA_GROUPS.filter(g => kind === 'plate' || g.id === kind).map(g => (
                                                 <div key={g.id} className="mb-3 last:mb-0">
                                                     <div className="text-xs font-semibold text-[var(--text-secondary)] mb-1.5">{g.label}</div>
@@ -2674,8 +2714,8 @@
                                                     <div className="text-xl font-bold text-orange-400">{summary.garmin.total_calories} kcal</div>
                                                 </div>
                                                 <div className="text-right">
-                                                    <div className="text-xs text-[var(--text-muted)]">Bilancio</div>
-                                                    <div className={`text-xl font-bold ${summary.balance > 0 ? 'text-green-400' : 'text-red-400'}`}>
+                                                    <div className="text-xs text-[var(--text-muted)]">{new Date().getHours() < 21 ? 'Bilancio provvisorio (giornata in corso)' : 'Bilancio'}</div>
+                                                    <div className={`text-xl font-bold ${new Date().getHours() < 21 ? 'text-[var(--text-secondary)]' : (summary.balance > 0 ? 'text-green-400' : 'text-red-400')}`}>
                                                         {summary.balance > 0 ? '+' : ''}{summary.balance} kcal
                                                     </div>
                                                 </div>
@@ -2908,7 +2948,7 @@
         
         // ==================== PESO ====================
 
-        const WeightView = () => {
+        const WeightView = ({ onAskCoach }) => {
             const { token, lastSync } = useApp();
             const [data, setData] = useState(null);
             const [loading, setLoading] = useState(true);
@@ -2966,14 +3006,26 @@
             };
             const delEntry = async (id) => { try { await fetch(`${API}/api/weight/${id}`, { method: 'DELETE', headers: H }); } catch {} load(); };
 
+            const profileToForm = (pr) => ({ height_cm: pr.height_cm || '', sex: pr.sex || '', goal_kg: pr.goal_kg || '', goal_date: pr.goal_date || '', goal_rate: pr.goal_rate || '' });
             const saveGoal = async () => {
                 setPlanMsg('');
                 try {
                     const body = { height_cm: form.height_cm || 0, sex: form.sex, goal_kg: form.goal_kg || 0, goal_date: form.goal_date || '', goal_rate: form.goal_rate || 0 };
                     const res = await fetch(`${API}/api/weight/profile`, { method: 'PUT', headers: H, body: JSON.stringify(body) });
-                    if (res.ok) { const r = await res.json(); setData(r); setPlanMsg(r.plan_applied ? `Piano aggiornato ✓ Obiettivi del Food impostati: ${r.plan_applied} kcal` : 'Piano aggiornato'); } else setPlanMsg('Errore nel salvataggio');
+                    if (res.ok) { const r = await res.json(); setData(r); setForm(profileToForm(r.profile)); setPlanMsg(r.plan_applied ? `Piano aggiornato ✓ Obiettivi del Food impostati: ${r.plan_applied} kcal` : 'Piano aggiornato'); } else setPlanMsg('Errore nel salvataggio');
                 } catch { setPlanMsg('Errore di connessione'); }
             };
+            // Il piano si ricalcola da solo appena cambi un parametro (dopo una breve pausa), senza dover premere nulla
+            const saveTimer = useRef(null);
+            useEffect(() => {
+                if (!form || !data) return;
+                if (JSON.stringify(form) === JSON.stringify(profileToForm(data.profile))) return;      // niente di nuovo da salvare
+                const h = parseInt(form.height_cm), g = parseFloat(form.goal_kg);
+                if ((form.height_cm && !(h >= 120 && h <= 230)) || (form.goal_kg && !(g >= 30 && g <= 300))) return;   // valore ancora incompleto
+                clearTimeout(saveTimer.current);
+                saveTimer.current = setTimeout(() => { setPlanMsg('Ricalcolo...'); saveGoal(); }, 700);
+                return () => clearTimeout(saveTimer.current);
+            }, [form]);
             const applyPlan = async () => {
                 setPlanMsg('');
                 try {
@@ -3075,6 +3127,48 @@
                                 </>
                             )}
 
+                            {d.track && (() => {
+                                const t = d.track;
+                                const col = { ahead: 'var(--accent-green)', on_track: 'var(--accent-green)', slightly_behind: '#D9A400', behind: '#DC2626', too_early: 'var(--text-muted)' }[t.status] || 'var(--text-muted)';
+                                return (
+                                    <div className="glass p-4 space-y-3">
+                                        <div className="flex items-center justify-between">
+                                            <div className="text-sm font-semibold">📍 Come va</div>
+                                            <span className="px-3 py-1 rounded-lg text-xs font-extrabold uppercase tracking-wide" style={{ background: col, color: t.status === 'slightly_behind' ? '#0B0D10' : '#fff' }}>{t.label}</span>
+                                        </div>
+                                        {t.status !== 'too_early' && (
+                                            <>
+                                                <div>
+                                                    <div className="flex justify-between text-xs text-[var(--text-muted)] mb-1"><span>Partenza {t.start_kg} kg</span><span><b>{t.pct_done}%</b> del percorso</span><span>Obiettivo {d.profile.goal_kg} kg</span></div>
+                                                    <div className="progress-track"><div className="progress-fill" style={{ width: `${t.pct_done}%`, background: col }} /></div>
+                                                </div>
+                                                <div className="grid grid-cols-3 gap-2 text-center">
+                                                    <div><div className="text-xl font-extrabold">{d.trend_kg.toFixed(1)}</div><div className="text-xs text-[var(--text-muted)]">oggi (tendenza)</div></div>
+                                                    <div><div className="text-xl font-extrabold">{t.expected_kg != null ? t.expected_kg : '–'}</div><div className="text-xs text-[var(--text-muted)]">previsto oggi</div></div>
+                                                    <div><div className="text-xl font-extrabold" style={{ color: col }}>{t.delta_kg != null ? (t.delta_kg > 0 ? '+' : '') + t.delta_kg : '–'}</div><div className="text-xs text-[var(--text-muted)]">differenza kg</div></div>
+                                                </div>
+                                            </>
+                                        )}
+                                        <p className="text-sm text-[var(--text-secondary)]">{t.message}</p>
+                                    </div>
+                                );
+                            })()}
+
+                            {onAskCoach && (d.track || (d.plan && d.plan.verdict)) && (() => {
+                                const g = d.profile.goal_kg, gd = d.profile.goal_date, pl = d.plan || {};
+                                const facts = `Peso ${d.trend_kg.toFixed(1)} kg (tendenza), obiettivo ${g} kg${gd ? ` entro il ${fmtLong(gd)}` : ''}. ${pl.verdict ? pl.verdict.text : ''} ${d.track && d.track.message ? d.track.message : ''} ${pl.ok ? `Il mio piano è ${pl.calories} kcal e ${pl.protein} g di proteine al giorno.` : ''}`;
+                                return (
+                                    <div className="glass p-4">
+                                        <div className="text-sm font-semibold mb-2">💬 Analisi dei coach</div>
+                                        <p className="text-xs text-[var(--text-muted)] mb-3">Ricevono i tuoi numeri veri: peso, ritmo, piano e andamento.</p>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <button onClick={() => onAskCoach('sensei', `Analizza il mio piano peso con numeri precisi. ${facts} Dimmi: ce la faccio? Cosa cambieresti in alimentazione e allenamento per restare in sicurezza e non perdere muscolo?`)} className="btn-primary py-3 text-sm">🥋 Sensei</button>
+                                            <button onClick={() => onAskCoach('lou', `Guarda il mio piano peso dal punto di vista mentale. ${facts} È un obiettivo sostenibile per me? Quali rischi devo tenere d'occhio (pressione, ossessione per il numero, saltare i pasti) e come mi aiuti a restare costante?`)} className="btn-lou py-3 text-sm">🧠 Lou</button>
+                                        </div>
+                                    </div>
+                                );
+                            })()}
+
                             {d.prediction && (
                                 <div className="glass p-4">
                                     <div className="text-sm font-semibold mb-1">🔮 Previsione</div>
@@ -3100,15 +3194,50 @@
                                         </div>
                                         <div>
                                             <div className="flex justify-between text-xs text-[var(--text-muted)]"><span>Ritmo scelto</span><span><b>{Number(sliderVal).toFixed(2)} kg/sett</b> · massimo sicuro {cap.toFixed(2)}</span></div>
-                                            <input type="range" min="0.05" max={cap} step="0.05" value={Math.min(sliderVal, cap)} onChange={e => setForm({ ...form, goal_rate: parseFloat(e.target.value) })} className="w-full" />
-                                            <div className="text-xs text-[var(--text-muted)]">Più lento è più facile da mantenere e protegge il muscolo.</div>
+                                            <input type="range" min="0.05" max={cap} step="0.05" value={Math.min(sliderVal, cap)} disabled={!!form.goal_date} onChange={e => setForm({ ...form, goal_rate: parseFloat(e.target.value) })} className="w-full" style={form.goal_date ? { opacity: 0.4 } : undefined} />
+                                            {form.goal_date ? (
+                                                <div className="text-xs text-[var(--text-secondary)]">Con la data scelta il ritmo lo decide la data{plan && plan.rate_kg_week ? ` (${plan.rate_kg_week} kg/sett)` : ''}. <button onClick={() => setForm({ ...form, goal_date: '' })} className="underline font-semibold">Togli la data</button> per scegliere il ritmo tu.</div>
+                                            ) : <div className="text-xs text-[var(--text-muted)]">Più lento è più facile da mantenere e protegge il muscolo. Il piano si aggiorna da solo.</div>}
                                         </div>
                                         <label className="flex items-center justify-between gap-3 text-sm">
                                             <span><span className="font-semibold">Aggiorna da solo gli obiettivi del Food</span><br /><span className="text-xs text-[var(--text-muted)]">Si adatta a ogni pesata; cambia solo se la differenza è di almeno 50 kcal</span></span>
                                             <input type="checkbox" checked={d.profile.auto_plan !== false} onChange={async e => { try { const res = await fetch(`${API}/api/weight/profile`, { method: 'PUT', headers: H, body: JSON.stringify({ auto_plan: e.target.checked }) }); if (res.ok) { const r = await res.json(); setData(r); setPlanMsg(r.plan_applied ? `Obiettivi del Food impostati: ${r.plan_applied} kcal` : (e.target.checked ? 'Automatico attivo' : 'Automatico spento')); } } catch {} }} className="w-6 h-6" />
                                         </label>
-                                        <button onClick={saveGoal} className="w-full btn-primary py-3 rounded-xl">Calcola il piano</button>
+                                        <button onClick={saveGoal} className="w-full btn-ghost py-3 rounded-xl">Ricalcola ora</button>
                                     </>
+                                )}
+                                {plan && plan.verdict && (() => {
+                                    const v = plan.verdict;
+                                    const st = { easy: { bg: 'var(--accent-green-dim)', bd: 'var(--accent-green)', ic: 'Sparkles', t: 'Puoi osare di più' }, ok: { bg: 'var(--accent-green-dim)', bd: 'var(--accent-green)', ic: 'CircleCheck', t: 'Sì' },
+                                                 hard: { bg: 'rgba(255,216,77,0.25)', bd: '#D9A400', ic: 'TriangleAlert', t: 'Duro, ma si può' },
+                                                 no: { bg: 'rgba(220,38,38,0.12)', bd: '#DC2626', ic: 'OctagonAlert', t: 'No' },
+                                                 info: { bg: 'var(--bg-elevated)', bd: 'var(--edge)', ic: 'Target', t: 'Previsione' } }[v.level] || { bg: 'var(--bg-elevated)', bd: 'var(--edge)', ic: 'Target', t: '' };
+                                    return (
+                                        <div className="rounded-xl p-3" style={{ background: st.bg, border: `2px solid ${st.bd}` }}>
+                                            <div className="font-extrabold uppercase tracking-wide flex items-center gap-2"><Ico n={st.ic} /> {st.t}</div>
+                                            <div className="text-sm mt-1">{v.text}</div>
+                                        </div>
+                                    );
+                                })()}
+                                {plan && plan.options && plan.options.length > 0 && (
+                                    <div>
+                                        <div className="text-xs font-semibold text-[var(--text-secondary)] mb-1.5">Ritmi possibili per arrivarci (tutti nei limiti sicuri)</div>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            {plan.options.map(o => {
+                                                const sel = !form.goal_date && Math.abs((form.goal_rate || plan.rate_kg_week || 0) - o.rate_kg_week) < 0.03;
+                                                return (
+                                                    <button key={o.label} onClick={() => setForm({ ...form, goal_rate: o.rate_kg_week, goal_date: '' })}
+                                                        className="rounded-xl p-2 text-center" style={{ border: `2px solid ${sel ? 'var(--accent-green)' : 'var(--edge)'}`, background: sel ? 'var(--accent-green-dim)' : 'var(--bg-card-solid)' }}>
+                                                        <div className="text-[11px] font-extrabold uppercase tracking-wide">{o.label}</div>
+                                                        <div className="text-base font-extrabold">{o.rate_kg_week}<span className="text-[10px] font-semibold"> kg/sett</span></div>
+                                                        <div className="text-[11px] text-[var(--text-muted)]">arrivo {fmtD(o.date)}</div>
+                                                        {o.calories && <div className="text-[11px] font-semibold">{o.calories} kcal</div>}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                        <div className="text-xs text-[var(--text-muted)] mt-1">Tocca un ritmo per usarlo: toglie la data e il piano si aggiorna.</div>
+                                    </div>
                                 )}
                                 {plan && (plan.warnings || []).map((w, i) => <div key={i} className="sync-banner" style={{ display: 'block', margin: 0 }}>⚠️ {w}</div>)}
                                 {plan && plan.suggested_goal_kg && <button onClick={() => { setForm({ ...form, goal_kg: plan.suggested_goal_kg }); }} className="btn-ghost w-full py-2 rounded-xl text-sm">Usa {plan.suggested_goal_kg} kg come obiettivo</button>}
@@ -4138,7 +4267,7 @@
                             {tab === 'sensei' && <ChatView coach="sensei" initialMessage={initialMessage} onMessageSent={() => setInitialMessage(null)} />}
                             {tab === 'sakura' && <SakuraHub initialMessage={initialMessage} onMessageSent={() => setInitialMessage(null)} />}
                             {tab === 'lou' && <ChatView coach="lou" initialMessage={initialMessage} onMessageSent={() => setInitialMessage(null)} />}
-                            {tab === 'weight' && <WeightView />}
+                            {tab === 'weight' && <WeightView onAskCoach={handleAskCoach} />}
                             {tab === 'trend' && <TrendView />}
                             {tab === 'activities' && <ActivityView />}
                             {tab === 'profile' && <ProfileView onLogout={onLogout} />}

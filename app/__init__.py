@@ -56,6 +56,8 @@ def create_app():
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS goal_date DATE",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS goal_rate FLOAT",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_plan BOOLEAN DEFAULT TRUE",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS goal_start_kg FLOAT",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS goal_start_date DATE",
                 # Cycle tracking (Dr. Stacy Sims)
                 "ALTER TABLE gym_profiles ADD COLUMN IF NOT EXISTS track_cycle BOOLEAN DEFAULT FALSE",
                 "ALTER TABLE gym_profiles ADD COLUMN IF NOT EXISTS cycle_length INTEGER DEFAULT 28",
@@ -701,8 +703,8 @@ def create_app():
                 'days_total': (end_date - start_date).days + 1,
                 'days_with_data': current_metrics['days_with_data']
             },
-            'current_time': datetime.now().strftime('%H:%M'),
-            'current_hour': datetime.now().hour,
+            'current_time': _local_now().strftime('%H:%M'),
+            'current_hour': _local_now().hour,
             'metrics': current_metrics,
             'previous': previous,
             'daily': [{
@@ -1018,7 +1020,7 @@ def create_app():
         memories_text = "\n".join([f"- [{m.category}] {m.content}" for m in memories]) if memories else "Nessuna"
         
         # === TONO DINAMICO BASATO SU ORA ===
-        hour = datetime.now().hour
+        hour = _local_now().hour
         if hour < 6:
             time_context = f"E' notte fonda. Se {name} e' sveglio, potrebbe avere problemi di sonno."
             time_tone = "Gentile, preoccupato per il riposo"
@@ -1160,7 +1162,7 @@ Max 200 parole. RISPETTA LE REGOLE CONTESTUALI!"""
         memories_text = "\n".join([f"- [{m.category}] {m.content}" for m in memories]) if memories else "Nessuna"
         
         # === TONO DINAMICO BASATO SU ORA ===
-        hour = datetime.now().hour
+        hour = _local_now().hour
         if hour < 6:
             time_context = f"E' notte fonda. {name} potrebbe avere difficolta a dormire o essere in un momento di riflessione notturna."
             time_tone = "Dolce, sussurrato, accompagnamento nel silenzio"
@@ -1785,7 +1787,7 @@ Collabora con gli altri coach: usa queste informazioni per essere coerente, non 
         name = user.name or "amico"
         age = user.get_real_age()
 
-        hour = datetime.now().hour
+        hour = _local_now().hour
         if hour < 6:
             time_tone = "Notte fonda: voce piano, accogliente, possibile insonnia o pensieri notturni."
         elif hour < 12:
@@ -1930,20 +1932,40 @@ Costruisci e aggiorni nel tempo un profilo di {name} (temi, punti di forza, sche
         progress = nutrition.get('progress', {})
         balance = nutrition.get('balance', {})
         
-        if today.get('calories', 0) > 0:
-            lines.append(f"OGGI: {today['calories']} kcal ({progress.get('calories_pct', 0)}% obiettivo)")
-            if today.get('protein'):
-                lines.append(f"   Macros: P {today['protein']}g | C {today.get('carbs', 0)}g | G {today.get('fat', 0)}g")
-            if today.get('foods'):
-                lines.append(f"   Ultimi cibi: {', '.join(today['foods'][-3:])}")
-        
-        if balance.get('burned_today') and today.get('calories', 0) > 0:
+        now_local = _local_now()
+        hf = nutrition.get('hour_float', now_local.hour + now_local.minute / 60)
+        day_over = hf >= 21
+        exp_pct = _expected_day_pct(hf)
+        cal_goal = goals.get('calories', 2000) or 2000
+        prot_goal = goals.get('protein', 120) or 120
+        eaten = today.get('calories', 0) or 0
+        lines.append(f"ORA LOCALE: {now_local.strftime('%H:%M')} - " + ("la giornata alimentare e' quasi finita." if day_over else "LA GIORNATA ALIMENTARE NON E' FINITA."))
+        if eaten > 0 or not day_over:
+            lines.append(f"OGGI FINORA: {eaten} kcal = {progress.get('calories_pct', 0)}% dell'obiettivo giornaliero di {cal_goal} kcal.")
+        if today.get('protein'):
+            lines.append(f"   Macros finora: P {today['protein']}g | C {today.get('carbs', 0)}g | G {today.get('fat', 0)}g")
+        if today.get('foods'):
+            lines.append(f"   Ultimi cibi: {', '.join(today['foods'][-3:])}")
+        if not day_over:
+            expected_kcal = round(cal_goal * exp_pct / 100)
+            ratio = eaten / expected_kcal if expected_kcal else 1
+            verdict = "IN LINEA" if 0.6 <= ratio <= 1.3 else ("un po' avanti sul ritmo" if ratio > 1.3 else "un po' indietro sul ritmo (ma ha ancora i pasti davanti)")
+            lines.append(f"RITMO: a quest'ora si e' di solito a circa {round(exp_pct)}% dell'obiettivo (circa {expected_kcal} kcal): lui/lei e' {verdict}.")
+            left = _meals_left(hf, set(nutrition.get('meals_logged', [])))
+            remaining = max(0, cal_goal - eaten)
+            rem_prot = max(0, round(prot_goal - (today.get('protein') or 0)))
+            lines.append(f"RIMANGONO circa {remaining} kcal e {rem_prot} g di proteine da distribuire nei pasti che mancano" + (f" ({', '.join(left)})." if left else "."))
+            lines.append("REGOLA: NON dire mai che e' sotto con le calorie o in deficit prima di sera. Commenta il ritmo e proponi come usare le kcal e le proteine che rimangono.")
+
+        if balance.get('burned_today') and eaten > 0 and day_over:
             bal = balance.get('balance_today', 0)
             if bal > 0:
-                lines.append(f"BILANCIO: deficit di {bal} kcal (bruciate {balance['burned_today']})")
+                lines.append(f"BILANCIO DI OGGI (giornata finita): deficit di {bal} kcal (bruciate {balance['burned_today']})")
             else:
-                lines.append(f"BILANCIO: surplus di {abs(bal)} kcal (bruciate {balance['burned_today']})")
-        
+                lines.append(f"BILANCIO DI OGGI (giornata finita): surplus di {abs(bal)} kcal (bruciate {balance['burned_today']})")
+        elif balance.get('burned_today') and not day_over:
+            lines.append("BILANCIO: non valutabile adesso, le calorie bruciate di oggi sono parziali e la giornata e' in corso.")
+
         yesterday = nutrition.get('yesterday', {})
         if yesterday.get('calories', 0) > 0:
             lines.append(f"IERI: {yesterday['calories']} kcal | {yesterday.get('protein', 0)}g proteine")
@@ -1954,17 +1976,54 @@ Costruisci e aggiorni nel tempo un profilo di {name} (temi, punti di forza, sche
         
         # Aggiungi suggerimenti specifici per coach
         if coach == 'sensei':
-            if progress.get('protein_pct', 0) < 50 and today.get('calories', 0) > 0:
+            if day_over and progress.get('protein_pct', 0) < 50 and today.get('calories', 0) > 0:
                 lines.append("[!] Proteine basse - importante per recupero muscolare")
-            if balance.get('balance_today') and balance['balance_today'] > 800:
+            if day_over and balance.get('balance_today') and balance['balance_today'] > 800:
                 lines.append("[!] Deficit alto - potrebbe impattare performance")
         elif coach == 'sakura':
-            if today.get('meals_count', 0) == 0 and datetime.now().hour > 14:
+            if today.get('meals_count', 0) == 0 and _local_now().hour > 14:
                 lines.append("[Nota] Non ha ancora mangiato oggi - verifica se va tutto bene")
             if progress.get('calories_pct', 0) > 120:
                 lines.append("[Nota] Ha mangiato oltre l'obiettivo - esplora se emotivo")
         
         return "\n".join(lines) if lines else "Nessun dato nutrizione"
+
+    # ========== ORA LOCALE E RITMO DELLA GIORNATA ==========
+
+    def _local_now():
+        """Ora locale dell'utente (Europe/Zurich). Il server Railway e' in UTC: senza questo i coach sbagliano di 1-2 ore.
+        SENSEI_FAKE_NOW='HH:MM' serve solo ai test."""
+        fake = os.environ.get('SENSEI_FAKE_NOW')
+        if fake:
+            h, m = fake.split(':')
+            return datetime.utcnow().replace(hour=int(h), minute=int(m), second=0, microsecond=0)
+        try:
+            from zoneinfo import ZoneInfo
+            return datetime.now(ZoneInfo('Europe/Zurich')).replace(tzinfo=None)
+        except Exception:
+            # senza database dei fusi: CET/CEST calcolato a mano (ora legale dall'ultima domenica di marzo a quella di ottobre)
+            u = datetime.utcnow()
+            def last_sun(y, mth):
+                d = datetime(y, mth, 31, 1)
+                return d - timedelta(days=(d.weekday() + 1) % 7)
+            return u + timedelta(hours=2 if last_sun(u.year, 3) <= u < last_sun(u.year, 10) else 1)
+
+    def _expected_day_pct(hour_float):
+        """Quota dell'obiettivo calorico che di solito si e' gia' mangiata a quest'ora (colazione, pranzo, merenda, cena)."""
+        pts = [(0, 0), (7, 0), (10, 20), (12, 22), (14, 55), (17, 65), (19, 68), (21, 100), (24, 100)]
+        for (h0, p0), (h1, p1) in zip(pts, pts[1:]):
+            if h0 <= hour_float <= h1:
+                return p0 + (p1 - p0) * (hour_float - h0) / (h1 - h0) if h1 > h0 else p1
+        return 100
+
+    def _meals_left(hour_float, logged):
+        """Pasti che di solito mancano ancora, in base all'ora e a cosa ha gia' registrato."""
+        left = []
+        windows = [('breakfast', 'colazione', 10.5), ('lunch', 'pranzo', 14.5), ('snack', 'merenda', 17.5), ('dinner', 'cena', 21.5)]
+        for key, label, until in windows:
+            if hour_float < until and key not in logged:
+                left.append(label)
+        return left
 
     def _get_wellness_context(user_id):
         """Costruisce contesto wellness (fatica e check-in) per i coach AI"""
@@ -2210,7 +2269,7 @@ Costruisci e aggiorni nel tempo un profilo di {name} (temi, punti di forza, sche
             }
         
         # ═══ CONTESTO TEMPORALE INTELLIGENTE ═══
-        now = datetime.now()
+        now = _local_now()
         weekday_names = ['lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato', 'domenica']
         current_weekday = now.weekday()  # 0=lunedì
         current_hour = now.hour
@@ -2375,18 +2434,22 @@ Costruisci e aggiorni nel tempo un profilo di {name} (temi, punti di forza, sche
                     'balance_today': balance_today,
                 },
                 'has_data': today_calories > 0 or yesterday_calories > 0,
+                'meals_logged': sorted({e.meal_type for e in today_food if e.meal_type}),
+                'hour_float': now.hour + now.minute / 60,
             }
+            expected_now = _expected_day_pct(now.hour + now.minute / 60) / 100
             
             # Regole AI per nutrizione
-            if current_hour < 10 and today_calories == 0:
-                ai_dont_say.append("NON commentare che non ha mangiato oggi - è mattina presto")
-            if today_calories > 0 and today_calories < calorie_goal * 0.3 and current_hour > 14:
-                ai_can_say.append(f"Ha mangiato poco oggi ({today_calories} kcal) - potrebbe aver bisogno di energia")
-            if today_protein > 0 and today_protein < protein_goal * 0.5 and current_hour > 18:
+            if current_hour < 21:
+                ai_dont_say.append(f"NON dire che e' sotto con le calorie o in deficit: sono le {now.strftime('%H:%M')} e la giornata non e' finita. "
+                                   "Giudica solo il ritmo rispetto a quanto si mangia di solito a quest'ora e cosa resta da mangiare nei pasti che mancano.")
+            if today_calories > 0 and today_calories < calorie_goal * expected_now * 0.5 and current_hour >= 15:
+                ai_can_say.append(f"Ha mangiato poco rispetto al ritmo ({today_calories} kcal) - potrebbe aver bisogno di energia")
+            if today_protein > 0 and today_protein < protein_goal * expected_now * 0.5 and current_hour >= 19:
                 ai_can_say.append(f"Proteine basse oggi ({round(today_protein)}g su {protein_goal}g) - suggerisci fonti proteiche")
-            if balance_today and balance_today > 500:
+            if balance_today and balance_today > 500 and current_hour >= 21:
                 ai_can_say.append(f"Deficit calorico di {balance_today} kcal - va bene se è l'obiettivo, altrimenti suggerisci di mangiare")
-            if balance_today and balance_today < -500:
+            if balance_today and balance_today < -500 and current_hour >= 21:
                 ai_can_say.append(f"Surplus calorico di {abs(balance_today)} kcal - considera se è intenzionale")
                 
         except Exception as e:
@@ -3443,9 +3506,12 @@ Pauses: Very short pauses between sentences."""
             return jsonify({'results': []})
         
         results = []
+        force_ai = request.args.get('ai') == '1'
         
         # 1. Cerca in Open Food Facts
         try:
+            if force_ai:
+                raise RuntimeError('stima AI richiesta')
             # i parametri vanno codificati: il testo dell'utente non deve poter aggiungere parametri alla richiesta
             resp = requests.get('https://world.openfoodfacts.org/cgi/search.pl', timeout=8, headers={'User-Agent': 'SENSEI-App/1.0'},
                                 params={'search_terms': query, 'search_simple': 1, 'action': 'process', 'json': 1, 'page_size': 10,
@@ -3455,7 +3521,9 @@ Pauses: Very short pauses between sentences."""
                 for p in data.get('products', [])[:8]:
                     n = p.get('nutriments', {})
                     if p.get('product_name') and n.get('energy-kcal_100g'):
+                        _sv = re.search(r'(\d+(?:[.,]\d+)?)\s*(?:g|ml)\b', str(p.get('serving_size') or ''), re.I)
                         results.append({
+                            'serving_g': round(float(_sv.group(1).replace(',', '.'))) if _sv and 1 <= float(_sv.group(1).replace(',', '.')) <= 1000 else None,
                             'name': p.get('product_name', ''),
                             'brand': p.get('brands', ''),
                             'barcode': p.get('code', ''),
@@ -3473,11 +3541,11 @@ Pauses: Very short pauses between sentences."""
             print(f"Open Food Facts error: {e}")
         
         # 2. Se non trova nulla, stima con AI
-        if not results and openai_client:
+        if (not results or force_ai) and openai_client:
             try:
-                prompt = f"""Stima i valori nutrizionali per 100g di "{query}" (cibo italiano).
+                prompt = f"""Stima i valori nutrizionali per 100g (o 100 ml se e' una bevanda) di "{query}" (cibo o bevanda comune in Italia o Svizzera).
 Rispondi SOLO con JSON, niente altro:
-{{"name": "nome cibo", "calories": numero, "protein": numero, "carbs": numero, "fat": numero}}"""
+{{"name": "nome cibo", "calories": numero, "protein": numero, "carbs": numero, "fat": numero, "serving_g": peso o volume tipico di UNA porzione in g o ml}}"""
                 
                 resp = openai_client.chat.completions.create(
                     model=MODEL_CHAT,
@@ -3501,6 +3569,7 @@ Rispondi SOLO con JSON, niente altro:
                         'fat': ai_data.get('fat', 0),
                         'fiber': None,
                         'sugar': None,
+                        'serving_g': (round(float(ai_data.get('serving_g'))) if str(ai_data.get('serving_g') or '').replace('.', '', 1).isdigit() and 1 <= float(ai_data.get('serving_g')) <= 1000 else None),
                         'serving_size': 100,
                         'serving_unit': 'g',
                         'source': 'ai_estimate'
@@ -3973,6 +4042,46 @@ Rispondi SOLO con JSON, niente altro:
             else:
                 rate = needed
 
+        if direction in ('lose', 'gain'):
+            opts = []
+            for label, frac in (('Tranquillo', 0.35), ('Equilibrato', 0.6), ('Deciso', 0.85)):
+                r_o = round(cap * frac, 2)
+                if r_o >= 0.05:
+                    opts.append({'label': label, 'rate_kg_week': r_o, 'weeks': round(abs(w - goal) / r_o, 1),
+                                 'date': (date.today() + timedelta(days=round(abs(w - goal) / r_o * 7))).isoformat()})
+            plan['options'] = opts
+        
+        # verdetto chiaro: ce la fai?
+        needed_v = None
+        if direction != 'maintain':
+            if user.goal_date:
+                weeks_v = max(0.1, (user.goal_date - date.today()).days / 7)
+                needed_v = abs(w - goal) / weeks_v
+                ratio = needed_v / cap if cap else 9
+                earliest_v = date.today() + timedelta(days=round(abs(w - goal) / cap * 7)) if cap else None
+                rb = round(cap * 0.7, 2)
+                eta_b = (date.today() + timedelta(days=round(abs(w - goal) / rb * 7))) if rb > 0.05 else None
+                gain_days = (user.goal_date - eta_b).days if eta_b else 0
+                if ratio <= 0.35 and gain_days >= 10:
+                    level = 'easy'
+                    text = (f"Obiettivo poco ambizioso: bastano {needed_v:.2f} kg a settimana (il massimo sicuro per te e' {cap:.2f}). "
+                            f"Se vuoi puoi azzardare di piu': a {rb:.2f} kg a settimana arrivi a {goal:g} kg il {eta_b.strftime('%d/%m/%Y')}, "
+                            f"{gain_days} giorni prima della tua data, restando nei limiti sicuri.")
+                elif ratio <= 0.6:
+                    level, text = 'ok', f"Si', e' fattibile: servono circa {needed_v:.2f} kg a settimana e il massimo sicuro per te e' {cap:.2f}."
+                elif ratio <= 1.0:
+                    level, text = 'hard', f"Duro ma possibile: servono {needed_v:.2f} kg a settimana, vicino al massimo sicuro ({cap:.2f}). Serve costanza ogni settimana."
+                else:
+                    level, text = 'no', f"No: servirebbero {needed_v:.2f} kg a settimana, oltre il massimo sicuro ({cap:.2f}). La prima data realistica e' il {earliest_v.strftime('%d/%m/%Y')}."
+                plan['verdict'] = {'level': level, 'text': text, 'needed_kg_week': round(needed_v, 2)}
+            elif rate > 0.01:
+                eta_v = date.today() + timedelta(days=round(abs(w - goal) / rate * 7))
+                extra = ''
+                if rate < cap * 0.35 and cap * 0.7 > rate + 0.05:
+                    rb2 = round(cap * 0.7, 2)
+                    extra = f" Se vuoi puoi azzardare di piu': a {rb2:.2f} kg a settimana (ancora sicuro) arrivi il {(date.today() + timedelta(days=round(abs(w - goal) / rb2 * 7))).strftime('%d/%m/%Y')}."
+                plan['verdict'] = {'level': 'info', 'text': f"A {rate:.2f} kg a settimana arrivi a {goal:g} kg verso il {eta_v.strftime('%d/%m/%Y')}.{extra} Metti una data se vuoi sapere se ce la fai."}
+        
         tdee, src = _tdee(user, w)
         if not tdee:
             plan['warnings'].append("Per calcolare le calorie servono altezza, sesso e anno di nascita (Profilo).")
@@ -3999,15 +4108,120 @@ Rispondi SOLO con JSON, niente altro:
         fat = round(max(w * 0.7, 0.25 * target / 9))
         carbs = max(50, round((target - 4 * protein - 9 * fat) / 4))
 
+        for o in plan.get('options', []):
+            if direction == 'lose':
+                k = max(tdee - o['rate_kg_week'] * 7700 / 7, max(bmr or 0, W_MIN_KCAL.get(user.sex, 1500)), tdee * (1 - W_MAX_DEFICIT_PCT))
+            else:
+                k = tdee + o['rate_kg_week'] * 7700 / 7
+            o['calories'] = int(round(k / 10) * 10)
         plan.update({
             'ok': True, 'tdee': tdee, 'tdee_source': src, 'calories': int(target),
             'protein': protein, 'fat': fat, 'carbs': carbs,
             'rate_kg_week': round(rate_eff, 2), 'rate_pct': round(rate_eff / w * 100, 2),
             'weeks_to_goal': round(abs(w - goal) / rate_eff, 1) if rate_eff > 0.01 else None,
         })
+        v = plan.get('verdict')
+        if v and v.get('needed_kg_week') and direction in ('lose', 'gain') and rate_eff < v['needed_kg_week'] - 0.03:
+            # non arrivi in data nemmeno al massimo che posso proporti in sicurezza
+            if rate_eff > 0.05:
+                earliest_r = date.today() + timedelta(days=round(abs(w - goal) / rate_eff * 7))
+                tail = f" La prima data realistica e' il {earliest_r.strftime('%d/%m/%Y')}."
+                plan['earliest_date'] = earliest_r.isoformat()
+            else:
+                tail = ''
+            plan['verdict'] = {'level': 'no', 'needed_kg_week': v['needed_kg_week'],
+                               'text': f"No: servirebbero {v['needed_kg_week']:.2f} kg a settimana, ma in sicurezza (minimo di calorie, deficit massimo) arrivo a circa {rate_eff:.2f}.{tail}"}
         if plan['weeks_to_goal']:
             plan['date_at_plan'] = (date.today() + timedelta(days=round(plan['weeks_to_goal'] * 7))).isoformat()
         return plan
+
+    def _weight_track(user, rows, trend, plan):
+        """'Come va' rispetto al percorso previsto: dalle pesate dice se sei in anticipo, in linea o indietro."""
+        goal = user.weight_goal_kg
+        if not goal or not rows:
+            return None
+        w = trend[-1]
+        # punto di partenza: quello memorizzato, altrimenti la pesata piu' vecchia degli ultimi 90 giorni
+        start_w, start_d = user.goal_start_kg, user.goal_start_date
+        if not start_w or not start_d:
+            old = [(r, trend[i]) for i, r in enumerate(rows) if r.date >= date.today() - timedelta(days=90)]
+            if not old:
+                return None
+            start_d, start_w = old[0][0].date, old[0][1]
+        total = goal - start_w
+        if abs(total) < 0.3:
+            return {'status': 'on_track', 'label': 'Obiettivo raggiunto o vicinissimo', 'pct_done': 100, 'start_kg': round(start_w, 1),
+                    'expected_kg': round(w, 1), 'delta_kg': 0, 'message': 'Sei praticamente al tuo obiettivo: ora conta mantenere.'}
+        done = w - start_w
+        pct = max(0, min(100, round(done / total * 100)))
+        since = [r for r in rows if r.date >= start_d]
+        days_elapsed = (date.today() - start_d).days
+        res = {'start_kg': round(start_w, 1), 'start_date': start_d.isoformat(), 'pct_done': pct, 'days_elapsed': days_elapsed}
+        if len(since) < 3 or days_elapsed < 7:
+            res.update({'status': 'too_early', 'label': 'Troppo presto', 'expected_kg': None, 'delta_kg': None,
+                        'message': 'Servono ancora qualche giorno e almeno 3 pesate per dirti come stai andando.'})
+            return res
+        # peso atteso oggi sul percorso
+        if user.goal_date and user.goal_date > start_d:
+            frac = min(1.0, days_elapsed / (user.goal_date - start_d).days)
+            expected = start_w + total * frac
+        else:
+            rate = (plan or {}).get('rate_kg_week') or user.goal_rate or 0
+            expected = start_w + (1 if total > 0 else -1) * min(abs(total), rate * days_elapsed / 7)
+        behind = (w - expected) if total < 0 else (expected - w)     # positivo = indietro
+        tol = max(0.4, 0.004 * w)
+        if behind < -tol:
+            status, label = 'ahead', 'In anticipo'
+        elif behind <= tol:
+            status, label = 'on_track', 'In linea'
+        elif behind <= 2.5 * tol:
+            status, label = 'slightly_behind', 'Un po\' indietro'
+        else:
+            status, label = 'behind', 'Indietro'
+        rate_obs, se_obs = _observed_rate(rows)
+        res.update({'status': status, 'label': label, 'expected_kg': round(expected, 1), 'delta_kg': round(w - expected, 1),
+                    'observed_rate': round(rate_obs, 2) if rate_obs is not None else None})
+        # cosa serve da qui alla data, e dove arrivi al ritmo attuale
+        cap = (plan or {}).get('cap_kg_week') or round(w * W_LOSE_MAX_PCT, 2)
+        eta = None
+        if rate_obs is not None and abs(rate_obs) > 0.03 and ((goal < w and rate_obs < 0) or (goal > w and rate_obs > 0)):
+            eta = date.today() + timedelta(days=round(abs(w - goal) / abs(rate_obs) * 7))
+            res['eta_date'] = eta.isoformat()
+            wk = abs(w - goal) / abs(rate_obs)
+            spread = min(max((1.5 * se_obs / abs(rate_obs)) if se_obs else 0.25, 0.15), 0.6)
+            res['forecast'] = {'date': eta.isoformat(), 'rate_kg_week': round(rate_obs, 2),
+                               'date_early': (date.today() + timedelta(days=round(wk * (1 - spread) * 7))).isoformat(),
+                               'date_late': (date.today() + timedelta(days=round(wk * (1 + spread) * 7))).isoformat()}
+        msg = {'ahead': f"Vai meglio del previsto: sei a {w:.1f} kg e il percorso indicava {expected:.1f}. Non correre: il ritmo sicuro e' quello che mantieni.",
+               'on_track': f"In linea con il percorso: sei a {w:.1f} kg, previsti {expected:.1f}. Continua cosi'.",
+               'slightly_behind': f"Un po' indietro: sei a {w:.1f} kg, il percorso indicava {expected:.1f}. Niente drammi, il peso oscilla: guarda la tendenza delle prossime 2 settimane.",
+               'behind': f"Sei indietro di circa {abs(w - expected):.1f} kg rispetto al percorso ({w:.1f} contro {expected:.1f})."}[status]
+        if status in ('slightly_behind', 'behind') and user.goal_date:
+            weeks_left = max(0.1, (user.goal_date - date.today()).days / 7)
+            needed = abs(w - goal) / weeks_left
+            res['needed_rate'] = round(needed, 2)
+            if needed > cap:
+                later = date.today() + timedelta(days=round(abs(w - goal) / cap * 7))
+                msg += f" Per arrivare entro la data servirebbero {needed:.2f} kg a settimana, oltre il massimo sicuro ({cap:.2f}): conviene spostare la data verso il {later.strftime('%d/%m/%Y')}."
+            else:
+                msg += f" Per restare in data servono ora {needed:.2f} kg a settimana (massimo sicuro {cap:.2f})."
+        if rate_obs is not None and abs(rate_obs) <= 0.03 and status in ('slightly_behind', 'behind'):
+            msg += " Il peso e' fermo da settimane: serve cambiare qualcosa (porzioni, movimento) o rivedere il piano."
+        if eta:
+            fc = res['forecast']
+            rng = f"(fra il {date.fromisoformat(fc['date_early']).strftime('%d/%m')} e il {date.fromisoformat(fc['date_late']).strftime('%d/%m')})"
+            if user.goal_date:
+                diff = (eta - user.goal_date).days
+                if diff > 3:
+                    msg += f" A questo ritmo ({abs(rate_obs):.2f} kg a settimana) il target lo raggiungi, ma piu' in la: verso il {eta.strftime('%d/%m/%Y')} {rng}, {diff} giorni dopo la data."
+                elif diff < -3:
+                    msg += f" Se mantieni questo ritmo ({abs(rate_obs):.2f} kg a settimana) arrivi verso il {eta.strftime('%d/%m/%Y')} {rng}, {abs(diff)} giorni prima della data."
+                else:
+                    msg += f" A questo ritmo arrivi proprio verso la data: {eta.strftime('%d/%m/%Y')} {rng}."
+            else:
+                msg += f" A questo ritmo ({abs(rate_obs):.2f} kg a settimana) arrivi a {goal:g} kg verso il {eta.strftime('%d/%m/%Y')} {rng}."
+        res['message'] = msg
+        return res
 
     def _weight_summary(user):
         rows = _weight_rows(user.id)
@@ -4043,6 +4257,7 @@ Rispondi SOLO con JSON, niente altro:
         if user.weight_goal_kg:
             plan = _weight_plan(user, w)
             out['plan'] = plan
+            out['track'] = _weight_track(user, rows, trend, plan)
             goal = user.weight_goal_kg
             # previsione sul ritmo REALE osservato
             if plan.get('blocked'):
@@ -4076,6 +4291,16 @@ Rispondi SOLO con JSON, niente altro:
             plan = _weight_plan(user, w)
             if plan.get('ok'):
                 parts.append(f"piano {plan['calories']} kcal e {plan['protein']} g di proteine al giorno")
+        try:
+            sm = _weight_summary(user)
+            vd = (sm.get('plan') or {}).get('verdict')
+            tk = sm.get('track')
+            if vd:
+                parts.append('verdetto sul piano: ' + vd['text'])
+            if tk and tk.get('message'):
+                parts.append('come va: ' + tk['label'] + '. ' + tk['message'])
+        except Exception as e:
+            print(f'weight note error: {e}')
         return ("\n\n--- PESO ---\n" + " | ".join(parts) +
                 "\nREGOLE DI SICUREZZA SUL PESO: non spingere mai a perdere peso piu' in fretta dello 0,75% a settimana, "
                 "mai diete estreme, digiuni o scorciatoie. Se l'utente e' ossessivo con il peso, salta pasti o parla di punirsi col cibo, "
@@ -4154,7 +4379,12 @@ Rispondi SOLO con JSON, niente altro:
             current_user.sex = data['sex']
         if 'goal_kg' in data:
             g = _num(data.get('goal_kg'), 0, 300, 0)
-            current_user.weight_goal_kg = round(g, 1) if 30 <= g <= 300 else None
+            new_goal = round(g, 1) if 30 <= g <= 300 else None
+            if new_goal != current_user.weight_goal_kg or not current_user.goal_start_date:
+                rws = _weight_rows(current_user.id, 120)
+                current_user.goal_start_kg = _trend_values(rws)[-1] if rws else None
+                current_user.goal_start_date = date.today() if rws else None
+            current_user.weight_goal_kg = new_goal
         if 'goal_date' in data:
             try:
                 gd = datetime.strptime(data['goal_date'], '%Y-%m-%d').date() if data.get('goal_date') else None
