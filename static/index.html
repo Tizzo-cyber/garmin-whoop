@@ -3370,13 +3370,29 @@
             };
             const delEntry = async (id) => { try { await fetch(`${API}/api/weight/${id}`, { method: 'DELETE', headers: H }); } catch {} load(); };
 
+            const [planDiff, setPlanDiff] = useState(null);
+            const diffTimer = useRef(null);
+            const shortD = (iso) => iso ? new Date(iso + 'T12:00:00').toLocaleDateString('it', { day: 'numeric', month: 'short', year: '2-digit' }) : '–';
+            const comparePlans = (a, b) => {
+                if (!b || !b.ok) return { title: 'Piano non calcolabile', lines: [((b && b.warnings && b.warnings[0]) || 'Mancano altezza, sesso o anno di nascita (Profilo).')], warn: true };
+                const lines = [];
+                if (!a || !a.ok) lines.push(`Piano calcolato: ${b.calories} kcal al giorno, ${b.rate_kg_week} kg a settimana${b.date_at_plan ? `, arrivo ${shortD(b.date_at_plan)}` : ''}.`);
+                else {
+                    if (a.calories !== b.calories) lines.push(`Calorie: ${a.calories} → ${b.calories} (${b.calories - a.calories > 0 ? '+' : ''}${b.calories - a.calories} kcal)`);
+                    if (a.rate_kg_week !== b.rate_kg_week) lines.push(`Ritmo: ${a.rate_kg_week} → ${b.rate_kg_week} kg/sett`);
+                    if (a.date_at_plan !== b.date_at_plan) lines.push(`Arrivo: ${shortD(a.date_at_plan)} → ${shortD(b.date_at_plan)}`);
+                    if ((a.verdict && a.verdict.level) !== (b.verdict && b.verdict.level) && b.verdict) lines.push(`Verdetto: ${({ ok: 'Sì, fattibile', easy: 'Puoi osare di più', hard: 'Duro ma possibile', no: 'No, troppo veloce', info: 'Previsione' })[b.verdict.level] || ''}`);
+                }
+                if (lines.length === 0) return { title: 'Piano ricalcolato: nessuna differenza', lines: ['Questo valore non cambia il piano. Le calorie dipendono dal ritmo (o dalla data), non dal peso obiettivo: il peso obiettivo cambia solo il giorno di arrivo. Prova a cambiare ritmo o data.'], neutral: true };
+                return { title: 'Piano ricalcolato', lines };
+            };
             const profileToForm = (pr) => ({ height_cm: pr.height_cm || '', sex: pr.sex || '', goal_kg: pr.goal_kg || '', goal_date: pr.goal_date || '', goal_rate: pr.goal_rate || '' });
             const saveGoal = async () => {
                 setPlanMsg('');
                 try {
                     const body = { height_cm: form.height_cm || 0, sex: form.sex, goal_kg: form.goal_kg || 0, goal_date: form.goal_date || '', goal_rate: form.goal_rate || 0 };
                     const res = await fetch(`${API}/api/weight/profile`, { method: 'PUT', headers: H, body: JSON.stringify(body) });
-                    if (res.ok) { const r = await res.json(); setData(r); setForm(profileToForm(r.profile)); setPlanMsg(r.plan_applied ? `Piano aggiornato ✓ Obiettivi del Food impostati: ${r.plan_applied} kcal` : 'Piano aggiornato'); } else setPlanMsg('Errore nel salvataggio');
+                    if (res.ok) { const r = await res.json(); setPlanDiff(comparePlans(data && data.plan, r.plan)); clearTimeout(diffTimer.current); diffTimer.current = setTimeout(() => setPlanDiff(null), 20000); setData(r); setForm(profileToForm(r.profile)); setPlanMsg(r.plan_applied ? `Piano aggiornato ✓ Obiettivi del Food impostati: ${r.plan_applied} kcal` : 'Piano aggiornato'); } else { let why = ''; try { why = (await res.json()).error || ''; } catch {} setPlanDiff({ title: 'Non sono riuscito a ricalcolare', lines: [`Errore ${res.status}${why ? ': ' + why : ''}. Riprova, oppure aggiorna l'app (Profilo mostra la versione).`], warn: true }); setPlanMsg('Errore nel salvataggio'); }
                 } catch { setPlanMsg('Errore di connessione'); }
             };
             // Il piano si ricalcola da solo appena cambi un parametro (dopo una breve pausa), senza dover premere nulla
@@ -3544,6 +3560,12 @@
 
                             <div className="glass p-4 space-y-3">
                                 <div className="text-sm font-semibold">🎯 Obiettivo e piano</div>
+                                {planDiff && (
+                                    <div className="rounded-xl p-3" style={{ background: planDiff.warn ? 'rgba(220,38,38,0.12)' : planDiff.neutral ? 'var(--bg-elevated)' : 'var(--volt)', border: `2px solid ${planDiff.warn ? '#DC2626' : 'var(--ink)'}`, color: planDiff.neutral || planDiff.warn ? 'var(--text-primary)' : '#0B0D10' }}>
+                                        <div className="font-extrabold uppercase tracking-wide text-sm flex items-center gap-2"><Ico n={planDiff.warn ? 'TriangleAlert' : 'RefreshCw'} /> {planDiff.title}</div>
+                                        {planDiff.lines.map((l, i) => <div key={i} className="text-sm mt-1">{l}</div>)}
+                                    </div>
+                                )}
                                 {form && (
                                     <>
                                         <div className="grid grid-cols-2 gap-2">
