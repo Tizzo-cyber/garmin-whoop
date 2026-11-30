@@ -3204,7 +3204,8 @@
                                                 </div>
                                             </div>
                                             <label className="text-xs text-[var(--text-muted)]">Peso obiettivo (kg)<input type="text" inputMode="decimal" value={form.goal_kg} onChange={e => setForm({ ...form, goal_kg: e.target.value.replace(',', '.') })} className="input-modern w-full px-3 py-2 mt-1 text-base" placeholder="68" /></label>
-                                            <label className="text-xs text-[var(--text-muted)]">Entro il (facoltativo)<input type="date" value={form.goal_date} min={todayStr} onChange={e => setForm({ ...form, goal_date: e.target.value })} className="input-modern w-full px-3 py-2 mt-1 text-sm" /></label>
+                                            <label className="text-xs text-[var(--text-muted)]">Entro il (facoltativo)<input type="date" value={form.goal_date} min={todayStr} onChange={e => setForm({ ...form, goal_date: e.target.value })} className="input-modern w-full px-3 py-2 mt-1 text-sm" />
+                                                {form.goal_date && <button type="button" onClick={e => { e.preventDefault(); setForm({ ...form, goal_date: '' }); }} className="underline font-semibold mt-1 text-[var(--text-secondary)]">Togli la data</button>}</label>
                                         </div>
                                         <div>
                                             <div className="flex justify-between text-xs text-[var(--text-muted)]"><span>Ritmo scelto</span><span><b>{Number(sliderVal).toFixed(2)} kg/sett</b> · massimo sicuro {cap.toFixed(2)}</span></div>
@@ -3218,6 +3219,7 @@
                                             <input type="checkbox" checked={d.profile.auto_plan !== false} onChange={async e => { try { const res = await fetch(`${API}/api/weight/profile`, { method: 'PUT', headers: H, body: JSON.stringify({ auto_plan: e.target.checked }) }); if (res.ok) { const r = await res.json(); setData(r); setPlanMsg(r.plan_applied ? `Obiettivi del Food impostati: ${r.plan_applied} kcal` : (e.target.checked ? 'Automatico attivo' : 'Automatico spento')); } } catch {} }} className="w-6 h-6" />
                                         </label>
                                         <button onClick={saveGoal} className="w-full btn-ghost py-3 rounded-xl">Ricalcola ora</button>
+                                        {form.goal_kg && <button onClick={() => { if (window.confirm("Togliere l'obiettivo di peso? Spariscono verdetto, previsione e Come va. I tuoi obiettivi del Food restano come sono.")) { setForm({ ...form, goal_kg: '', goal_date: '', goal_rate: '' }); } }} className="w-full text-sm font-semibold underline py-1" style={{ color: 'var(--accent-red)' }}>Togli l'obiettivo di peso</button>}
                                     </>
                                 )}
                                 {plan && plan.verdict && (() => {
@@ -3490,7 +3492,7 @@
                             </div>
                             
                             <div className="glass p-5 mb-4">
-                                <h3 className="font-semibold text-sm mb-3">🎨 Aspetto</h3>
+                                <h3 className="font-semibold text-sm mb-3">🎨 Aspetto <span className="text-[10px] font-normal text-[var(--text-muted)] ml-2">versione {window.__appVersion || '—'}</span></h3>
                                 <div className="flex gap-2">
                                     {[['light', '☀️ Chiaro'], ['dark', '🌙 Scuro']].map(([id, lb]) => (
                                         <button key={id} onClick={() => applyTheme(id)} className={`flex-1 py-3 rounded-xl text-sm font-semibold border ${theme === id ? 'border-[var(--accent-green)] bg-[var(--accent-green-dim)] text-[var(--accent-green)]' : 'border-[var(--border)] text-[var(--text-secondary)]'}`}>{lb}</button>
@@ -4175,6 +4177,24 @@
             const [initialMessage, setInitialMessage] = useState(null);
             const [appReady, setAppReady] = useState(false);
             const [syncError, setSyncError] = useState(null);
+            const [newVersion, setNewVersion] = useState(false);
+            const verRef = useRef(null);
+            // L'app resta aperta in memoria: ogni tanto chiede al server quale versione e' in linea e avvisa se e' cambiata
+            useEffect(() => {
+                const check = async () => {
+                    try {
+                        const r = await fetch(`${API}/api/version`, { cache: 'no-store' });
+                        const d = await r.json();
+                        if (verRef.current === null) { verRef.current = d.version; window.__appVersion = d.version; }
+                        else if (d.version !== verRef.current) setNewVersion(true);
+                    } catch {}
+                };
+                check();
+                const id = setInterval(check, 90000);
+                const onVis = () => { if (document.visibilityState === 'visible') check(); };
+                document.addEventListener('visibilitychange', onVis);
+                return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
+            }, []);
             const [deepAnalysis, setDeepAnalysis] = useState({ show: false, loading: false, result: null, error: null });
             
             const runSync = useCallback(async () => {
@@ -4268,6 +4288,12 @@
                         
                         {/* Content */}
                         <main className="flex-1 overflow-hidden min-h-0 flex flex-col">
+                            {newVersion && (
+                                <div className="sync-banner flex-shrink-0 mx-3 mt-3" style={{ background: 'var(--volt)' }}>
+                                    <span>✨ Nuova versione disponibile</span>
+                                    <button onClick={() => location.reload()} className="btn-primary px-4 py-2 text-xs" style={{ boxShadow: 'none' }}>Aggiorna</button>
+                                </div>
+                            )}
                             {syncError && (
                                 <div className="sync-banner flex-shrink-0 mx-3 mt-3">
                                     <span>⚠️ Garmin non sincronizzato: {syncError}. Controlla l'account in Profilo.</span>

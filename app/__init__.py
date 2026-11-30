@@ -4380,7 +4380,10 @@ Rispondi SOLO con JSON, niente altro:
         if 'goal_kg' in data:
             g = _num(data.get('goal_kg'), 0, 300, 0)
             new_goal = round(g, 1) if 30 <= g <= 300 else None
-            if new_goal != current_user.weight_goal_kg or not current_user.goal_start_date:
+            if new_goal is None:
+                current_user.goal_start_kg = None      # obiettivo tolto: si azzera anche il punto di partenza del percorso
+                current_user.goal_start_date = None
+            elif new_goal != current_user.weight_goal_kg or not current_user.goal_start_date:
                 rws = _weight_rows(current_user.id, 120)
                 current_user.goal_start_kg = _trend_values(rws)[-1] if rws else None
                 current_user.goal_start_date = date.today() if rws else None
@@ -4551,6 +4554,17 @@ Rispondi SOLO con JSON, niente altro:
         db.session.commit()
         return jsonify({'success': True, 'week': _relax_stats(current_user.id)})
 
+    # ========== VERSIONE (per avvisare l'app aperta che c'e' un aggiornamento) ==========
+    import uuid as _uuid
+    BOOT_ID = _uuid.uuid4().hex[:8]
+    
+    @app.route('/api/version', methods=['GET'])
+    def app_version():
+        sha = (os.environ.get('RAILWAY_GIT_COMMIT_SHA') or '')[:7]
+        resp = jsonify({'version': sha or BOOT_ID})
+        resp.headers['Cache-Control'] = 'no-store'
+        return resp
+    
     # ========== FOOD: FOTO PIATTO (visione) + STATISTICHE ==========
 
     _photo_calls = {}  # user_id -> [timestamp] (limite di costo: 60 analisi/ora)
