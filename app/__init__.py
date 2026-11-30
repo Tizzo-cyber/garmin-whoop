@@ -4224,7 +4224,7 @@ Rispondi SOLO con JSON, niente altro:
         if not tdee:
             miss = [n for n, v in (('altezza', user.height_cm), ('sesso', user.sex), ('anno di nascita', user.birth_year)) if not v]
             plan['missing'] = miss
-            plan['warnings'].append(("Mancano: " + ', '.join(miss) + ". Inseriscili nella scheda Obiettivo e piano qui sopra (o in Profilo) e il piano si calcola da solo.") if miss else "Non riesco a stimare il fabbisogno: sincronizza il Garmin o ricontrolla i dati.")
+            plan['warnings'].append(("Mancano: " + ', '.join(miss) + ". Impostali nel Profilo, sotto Dati personali: il piano si calcola da solo.") if miss else "Non riesco a stimare il fabbisogno: sincronizza il Garmin o ricontrolla i dati.")
             plan['rate_kg_week'] = round(rate, 2)
             return plan
 
@@ -4260,6 +4260,19 @@ Rispondi SOLO con JSON, niente altro:
             'rate_kg_week': round(rate_eff, 2), 'rate_pct': round(rate_eff / w * 100, 2),
             'weeks_to_goal': round(abs(w - goal) / rate_eff, 1) if rate_eff > 0.01 else None,
         })
+        if direction == 'lose' and gdate:
+            v0 = plan.get('verdict')
+            safe_max = (tdee - max(floor, tdee * (1 - W_MAX_DEFICIT_PCT))) * 7 / 7700
+            if v0 and v0.get('level') in ('ok', 'hard', 'veryhard') and v0.get('needed_kg_week') and 0.05 < safe_max < cap:
+                nv = v0['needed_kg_week']
+                r2 = nv / safe_max
+                if r2 <= 0.6:
+                    lvl, txt = 'ok', f"Si', e' fattibile: servono circa {nv:.2f} kg a settimana e il massimo sicuro per te e' {safe_max:.2f}."
+                elif r2 <= 0.85:
+                    lvl, txt = 'hard', f"Impegnativo ma fattibile: servono {nv:.2f} kg a settimana, il massimo sicuro per te e' {safe_max:.2f}. Serve costanza ogni settimana."
+                else:
+                    lvl, txt = 'veryhard', f"Sara' molto dura: servono {nv:.2f} kg a settimana, praticamente il massimo sicuro ({safe_max:.2f}). Zero margine d'errore: ogni settimana deve andare bene."
+                plan['verdict'] = {'level': lvl, 'text': txt, 'needed_kg_week': nv}
         if direction == 'lose':
             deficit = int(round(tdee - target))
             pct = round(deficit / tdee * 100) if tdee else 0
@@ -4443,8 +4456,14 @@ Rispondi SOLO con JSON, niente altro:
         elif prog > 1.2 * planned:
             out.update({'action': 'steady', 'title': 'Vai piu\' veloce del previsto',
                         'text': f"Stai {verb} {abs(rate_obs):.2f} kg a settimana, piu' del piano ({planned:.2f}). Va bene finche' ti senti in forze: non serve spingere, e se sei stanco rallenta."})
+        elif logged < 9:
+            out.update({'action': 'recheck', 'title': "Registra piu' pasti per capire",
+                        'text': f"Stai {verb} {abs(rate_obs):.2f} kg a settimana contro {planned:.2f} previsti, ma negli ultimi 14 giorni hai registrato i pasti solo {logged} giorni: con piu' dati capisco se serve spingere o solo pazientare."})
+        elif prog < 0.5 * planned:
+            out.update({'action': 'recheck', 'title': 'Scende meno del previsto',
+                        'text': f"Stai {verb} {abs(rate_obs):.2f} kg a settimana contro {planned:.2f} previsti, anche se registri i pasti. Prima di spingere di piu' controlla porzioni, condimenti e bevande, e pesati sempre alla stessa ora: spesso il divario e' li'."})
         else:
-            if planned < cap * 0.7 and logged >= 9:
+            if planned < cap * 0.7:
                 r2 = suggest(min(cap * 0.8, planned + 0.12))
                 out.update({'action': 'push', 'title': 'Piu\' lento del piano: puoi alzare un po\'',
                             'text': f"Stai {verb} {abs(rate_obs):.2f} kg a settimana contro {planned:.2f} previsti. Puoi alzare il ritmo a circa {r2:.2f} (ancora sicuro) oppure accettare una data piu' lontana."})
