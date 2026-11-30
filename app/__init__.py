@@ -245,7 +245,10 @@ def create_app():
             html = (f"<p>Ciao,</p><p>per scegliere una nuova password SENSEI clicca qui (il link vale 30 minuti):</p>"
                     f"<p><a href=\"{link}\" style=\"background:#C6FF1A;color:#0B0D10;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:700\">Scegli nuova password</a></p>"
                     f"<p style=\"color:#666;font-size:13px\">Se non l'hai chiesto tu, ignora questa email.</p>")
-            _send_mail(user.email, 'SENSEI: reimposta la password', html, text, idem=f'pwreset-{user.id}-{tok[-24:]}')
+            ok_mail = _send_mail(user.email, 'SENSEI: reimposta la password', html, text, idem=f'pwreset-{user.id}-{tok[-24:]}')
+            print(f'[RESET] utente {user.id} trovato, invio email: {"OK" if ok_mail else "FALLITO"}')
+        else:
+            print('[RESET] nessun utente con questa email')
         return jsonify({'message': 'Se l\'email esiste, ti abbiamo inviato un link.'})
 
     @app.route('/api/password/reset', methods=['POST'])
