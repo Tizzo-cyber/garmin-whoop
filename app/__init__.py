@@ -4576,6 +4576,195 @@ Rispondi SOLO con JSON, niente altro:
             return default
         return max(lo, min(hi, x))
 
+    # ========== MENU DEL RISTORANTE: cosa ordinare, secondo dieta, cosa hai mangiato e cosa ti resta ==========
+
+    def _menu_context(user):
+        """Tutto quello che serve per scegliere dal menu: dieta, cosa ha mangiato oggi, quanto resta, che pasto e' adesso."""
+        now = _local_now()
+        hf = now.hour + now.minute / 60
+        foods = FoodEntry.query.filter_by(user_id=user.id, date=date.today()).all()
+        eaten = sum(e.calories or 0 for e in foods)
+        e_prot = sum(e.protein or 0 for e in foods)
+        goal = user.calorie_goal or 2000
+        prot_goal = user.protein_goal or 120
+        remaining = max(0, goal - eaten)
+        if hf < 15:
+            meal, share = 'pranzo', 0.55
+        elif hf < 17.5:
+            meal, share = 'spuntino', 0.30
+        else:
+            meal, share = 'cena', 0.95
+        budget = round(remaining * share / 10) * 10
+        diet = user.diet or 'omnivore'
+        diet_label = {'omnivore': 'onnivoro', 'pescatarian': 'pescetariano', 'vegetarian': 'vegetariano', 'vegan': 'vegano'}.get(diet, 'onnivoro')
+        plan_line = ''
+        try:
+            rows = _weight_rows(user.id, 120)
+            if rows and user.weight_goal_kg:
+                pl = _weight_plan(user, _trend_values(rows)[-1])
+                if pl.get('ok'):
+                    plan_line = {'lose': 'Sta dimagrendo', 'gain': 'Sta cercando di aumentare', 'maintain': 'Mantiene il peso'}.get(pl.get('direction'), '') + f" (piano {pl['calories']} kcal al giorno)."
+        except Exception as e:
+            print(f"menu plan error: {e}")
+        return {
+            'time': now.strftime('%H:%M'), 'meal': meal, 'diet': diet, 'diet_label': diet_label,
+            'restrictions': (user.food_restrictions or '').strip(),
+            'eaten_kcal': eaten, 'eaten_protein': round(e_prot), 'goal_kcal': goal, 'goal_protein': prot_goal,
+            'remaining_kcal': remaining, 'remaining_protein': max(0, round(prot_goal - e_prot)),
+            'budget_kcal': budget, 'eaten_items': [f"{e.food_name} ({e.calories or 0} kcal)" for e in foods][-8:],
+            'plan': plan_line,
+        }
+
+    MENU_SYSTEM = """Sei un nutrizionista pratico che aiuta a scegliere cosa ordinare al ristorante leggendo la foto del menu. Rispondi SOLO con un oggetto JSON valido.
+Formato:
+{"restaurant_type": "tipo di locale in poche parole",
+ "unreadable": false,
+ "recommendations": [{"name": "nome ESATTO del piatto come scritto nel menu", "translation": "traduzione in italiano se il menu e' in un'altra lingua, altrimenti vuoto",
+    "fit": "ottima" | "buona" | "accettabile", "why": "perche' e' adatto a LUI, in una frase concreta",
+    "est": {"kcal": numero, "protein": g, "carbs": g, "fat": g},
+    "eat_fraction": 1 | 0.75 | 0.5 | 0.25 (quanta parte del piatto conviene mangiare), "portion_advice": "es. 'Mangiane 3/4: lascia 1/4 dei bordi e del formaggio, risparmi circa 150 kcal'",
+    "tweaks": ["modifiche da chiedere, max 4, es. 'condimento a parte', 'senza pancetta', 'chiedi se il brodo e' vegetale'"]}],
+ "nothing_good": false,
+ "least_bad": null oppure un piatto con gli stessi campi di sopra (la scelta MENO PEGGIO quando niente va bene),
+ "avoid": [{"name": "piatto", "why": "motivo breve"}],
+ "tips": ["consigli utili per questo pasto, max 4"]}
+REGOLE:
+- La dieta e le allergie sono ASSOLUTE: non consigliare MAI un piatto che le viola, nemmeno come 'meno peggio'. Se un ingrediente nascosto e' dubbio (brodo di carne, gelatina, strutto, acciughe, salsa Worcestershire, formaggi con caglio animale per vegani), segnalalo in tweaks come domanda da fare al cameriere. Se nel menu non c'e' nulla di compatibile, lascia recommendations vuoto, nothing_good true, e in tips spiega cosa chiedere di adattare.
+- Scegli in base a: calorie che gli restano per questo pasto (budget), proteine che gli mancano, cosa ha gia' mangiato oggi (bilancia: se ha fatto pasta a pranzo, stasera meglio proteine e verdure), ora del giorno e obiettivo di peso.
+- Massimo 3 raccomandazioni, dalla migliore. Dai numeri concreti.
+- nothing_good vale true solo se nessun piatto compatibile sta entro il budget con una porzione ragionevole. In quel caso compila comunque least_bad e usa eat_fraction e portion_advice per dire quanto lasciarne (es. 'solo pizza e poche calorie: mangiane meta' e lascia i bordi).
+- Tono gentile, senza colpevolizzare e senza moralismi. Non consigliare MAI di saltare il pasto, di digiunare o porzioni da fame: un pasto completo resta sopra circa 350 kcal. Mangiare fuori ogni tanto va bene.
+- Le stime di kcal sono approssimate (circa 25 per cento di errore): non fingere precisione.
+- Se la foto non e' un menu o non si legge, unreadable true e liste vuote.
+- Scrivi in italiano."""
+
+    def _clean_dish(d):
+        if not isinstance(d, dict):
+            return None
+        name = str(d.get('name') or '').strip()[:110]
+        if not name:
+            return None
+        est = d.get('est') or {}
+        frac = _num(d.get('eat_fraction'), 0.1, 1, 1)
+        frac = min((1, 0.75, 0.5, 0.25), key=lambda x: abs(x - frac))
+        fit = d.get('fit') if d.get('fit') in ('ottima', 'buona', 'accettabile') else 'accettabile'
+        return {
+            'name': name, 'translation': str(d.get('translation') or '').strip()[:110], 'fit': fit,
+            'why': str(d.get('why') or '').strip()[:300],
+            'est': {'kcal': round(_num(est.get('kcal'), 0, 3000)), 'protein': round(_num(est.get('protein'), 0, 200), 1),
+                    'carbs': round(_num(est.get('carbs'), 0, 400), 1), 'fat': round(_num(est.get('fat'), 0, 200), 1)},
+            'eat_fraction': frac, 'portion_advice': str(d.get('portion_advice') or '').strip()[:260],
+            'tweaks': [str(t).strip()[:90] for t in (d.get('tweaks') or [])[:4] if str(t).strip()],
+        }
+
+    MEAT_RE = r"\b(carne|manzo|vitello|maiale|pollo|tacchino|agnello|prosciutto|salame|salsiccia|pancetta|speck|bresaola|wurstel|würstel|bacon|ragù|ragu|bolognese|carbonara|amatriciana|hamburger|cotoletta|bistecca|tagliata|fegato|trippa|coniglio|anatra|cinghiale|mortadella|guanciale|kebab|nduja|fleisch|poulet|schwein|rind)\b"
+    FISH_RE = r"\b(pesce|tonno|salmone|orata|branzino|spigola|merluzzo|baccalà|acciughe|alici|sardine|gamberi|gamberoni|scampi|calamari|polpo|seppia|cozze|vongole|frutti di mare|aragosta|astice|sushi|sashimi|trota|pescespada|persico|fisch|poisson|lachs)\b"
+    ANIMAL_RE = r"\b(formaggio|formaggi|mozzarella|parmigiano|grana|gorgonzola|burrata|ricotta|pecorino|taleggio|fontina|provola|scamorza|uova|uovo|frittata|panna|burro|latte|miele|gelato|tiramisu|tiramisù|yogurt|margherita|käse|ei|butter)\b"
+    OK_RE = r"\b(vegan|vegana|vegano|vegetale|vegetali|senza (carne|pesce|formaggio|uova|latticini|burro))\b"
+
+    def _diet_conflict(user, text):
+        """Rete di sicurezza sui NOMI dei piatti: toglie cio' che viola dieta o esclusioni anche se il modello sbagliasse."""
+        import re as _r
+        t = (text or '').lower()
+        diet = user.diet or 'omnivore'
+        if diet != 'omnivore' and not _r.search(OK_RE, t):
+            if _r.search(MEAT_RE, t):
+                return "contiene carne: non compatibile con la tua dieta"
+            if diet in ('vegetarian', 'vegan') and _r.search(FISH_RE, t):
+                return "contiene pesce: non compatibile con la tua dieta"
+            if diet == 'vegan' and _r.search(ANIMAL_RE, t):
+                return "contiene latticini, uova o altri derivati animali: non compatibile con la dieta vegana"
+        for ex in [x.strip().lower() for x in _r.split(r"[,;]", user.food_restrictions or '') if len(x.strip()) >= 3]:
+            if _r.search(r"\b" + _r.escape(ex), t):
+                return f"contiene {ex}, che hai escluso"
+        return None
+
+    @app.route('/api/food/menu/context', methods=['GET'])
+    @token_required
+    def food_menu_context(current_user):
+        return jsonify(_menu_context(current_user))
+
+    @app.route('/api/food/menu/analyze', methods=['POST'])
+    @token_required
+    def food_menu_analyze(current_user):
+        """Legge la foto del menu e consiglia cosa ordinare. Le foto non vengono salvate."""
+        if not openai_client:
+            return jsonify({'error': 'OpenAI non configurato'}), 500
+        import time
+        now_t = time.time()
+        calls = [t for t in _photo_calls.get(current_user.id, []) if now_t - t < 3600]
+        if len(calls) >= 60:
+            return jsonify({'error': "Troppe analisi in un'ora, riprova piu' tardi"}), 429
+        data = request.get_json() or {}
+        images = [i for i in (data.get('images') or []) if isinstance(i, str) and i.startswith('data:image/')][:3]
+        if not images or sum(len(i) for i in images) > 14_000_000:
+            return jsonify({'error': 'Foto non valide o troppo pesanti'}), 400
+        note = (data.get('note') or '')[:300]
+        ctx = _menu_context(current_user)
+
+        ctx_text = (f"Dieta: {ctx['diet_label']}."
+                    + (f" Allergie, intolleranze o cibi che NON mangia: {ctx['restrictions']}." if ctx['restrictions'] else '') + "\n"
+                    + f"Ora: {ctx['time']}, e' il momento di: {ctx['meal']}.\n"
+                    + f"Oggi ha gia' mangiato {ctx['eaten_kcal']} kcal e {ctx['eaten_protein']} g di proteine"
+                    + (f": {', '.join(ctx['eaten_items'])}" if ctx['eaten_items'] else '') + ".\n"
+                    + f"Obiettivo giornaliero: {ctx['goal_kcal']} kcal e {ctx['goal_protein']} g di proteine. "
+                    + f"Gli restano {ctx['remaining_kcal']} kcal e {ctx['remaining_protein']} g di proteine.\n"
+                    + f"BUDGET indicativo per questo pasto: circa {ctx['budget_kcal']} kcal.\n"
+                    + (ctx['plan'] + "\n" if ctx['plan'] else '')
+                    + (f"Richiesta dell'utente: {note}\n" if note else '')
+                    + "Leggi il menu nelle foto e dimmi cosa ordinare.")
+        content = [{"type": "text", "text": ctx_text}] + [{"type": "image_url", "image_url": {"url": im, "detail": "high"}} for im in images]
+
+        try:
+            resp = openai_client.chat.completions.create(
+                model=MODEL_VISION,
+                messages=[{"role": "system", "content": MENU_SYSTEM + _diet_rule(current_user)}, {"role": "user", "content": content}],
+                response_format={"type": "json_object"}, max_tokens=2000, temperature=0.3)
+            raw = resp.choices[0].message.content or '{}'
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return jsonify({'error': f'Errore analisi: {str(e)}'}), 500
+        calls.append(now_t)
+        _photo_calls[current_user.id] = calls
+
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            import re as _re
+            m = _re.search(r'\{.*\}', raw, _re.S)
+            try:
+                parsed = json.loads(m.group(0)) if m else {}
+            except Exception:
+                parsed = {}
+        recs = [x for x in (_clean_dish(d) for d in (parsed.get('recommendations') or [])[:3]) if x]
+        least = _clean_dish(parsed.get('least_bad')) if parsed.get('least_bad') else None
+        avoid_list = [{'name': str(a.get('name') or '')[:100], 'why': str(a.get('why') or '')[:200]} for a in (parsed.get('avoid') or [])[:3] if isinstance(a, dict) and a.get('name')]
+        # controllo di sicurezza sui nomi: cio' che viola dieta o esclusioni finisce fra i piatti da evitare
+        kept = []
+        for d in recs:
+            why = _diet_conflict(current_user, d['name'] + ' ' + d['translation'])
+            if why:
+                avoid_list.insert(0, {'name': d['name'], 'why': why.capitalize()})
+            else:
+                kept.append(d)
+        recs = kept
+        if least:
+            why = _diet_conflict(current_user, least['name'] + ' ' + least['translation'])
+            if why:
+                avoid_list.insert(0, {'name': least['name'], 'why': why.capitalize()})
+                least = None
+        return jsonify({
+            'context': ctx,
+            'restaurant_type': str(parsed.get('restaurant_type') or '')[:80],
+            'unreadable': bool(parsed.get('unreadable')) or (not recs and not least and not parsed.get('tips')),
+            'recommendations': recs,
+            'nothing_good': bool(parsed.get('nothing_good')) or (not recs and least is not None),
+            'least_bad': least,
+            'avoid': avoid_list[:4],
+            'tips': [str(t)[:240] for t in (parsed.get('tips') or [])[:4] if str(t).strip()],
+        })
+
     @app.route('/api/food/photo/analyze', methods=['POST'])
     @token_required
     def food_photo_analyze(current_user):

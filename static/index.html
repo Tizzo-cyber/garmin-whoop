@@ -2388,6 +2388,182 @@
             );
         };
 
+        // ==================== FOOD · MENU DEL RISTORANTE ====================
+
+        const FIT_COLORS = { ottima: 'var(--accent-green)', buona: '#2563EB', accettabile: '#D9A400' };
+        const FRACTIONS = [[1, 'Tutto'], [0.75, '3/4'], [0.5, '1/2'], [0.25, '1/4']];
+
+        const MenuAdvisor = ({ token, date, onClose, onSaved }) => {
+            const [step, setStep] = useState('intro');          // intro | analyzing | result
+            const [ctx, setCtx] = useState(null);
+            const [images, setImages] = useState([]);
+            const [note, setNote] = useState('');
+            const [error, setError] = useState('');
+            const [res, setRes] = useState(null);
+            const [frac, setFrac] = useState({});
+            const [added, setAdded] = useState({});
+            const camRef = useRef(null), galRef = useRef(null);
+            const H = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` };
+
+            useEffect(() => { fetch(`${API}/api/food/menu/context`, { headers: H }).then(r => r.ok ? r.json() : null).then(setCtx).catch(() => {}); }, []);
+
+            const addFiles = async (files) => {
+                setError('');
+                for (const f of Array.from(files).slice(0, 3)) {
+                    try { const u = await fileToDataUrl(f, 1500, 0.8); setImages(prev => prev.length < 3 ? [...prev, u] : prev); } catch { setError('Non riesco a leggere una foto, riprova.'); }
+                }
+            };
+
+            const analyze = async () => {
+                setStep('analyzing'); setError('');
+                try {
+                    const r = await fetch(`${API}/api/food/menu/analyze`, { method: 'POST', headers: H, body: JSON.stringify({ images, note }) });
+                    const d = await r.json();
+                    if (!r.ok) throw new Error(d.error || 'Errore');
+                    setRes(d); setStep('result');
+                } catch (e) { setError(e.message || 'Errore di connessione'); setStep('intro'); }
+            };
+
+            const mealKey = () => { const h = new Date().getHours(); return h < 11 ? 'breakfast' : h < 16 ? 'lunch' : h < 18 ? 'snack' : 'dinner'; };
+            const addToDiary = async (key, d) => {
+                const f = frac[key] != null ? frac[key] : d.eat_fraction;
+                const label = f < 1 ? `, ${FRACTIONS.find(x => x[0] === f)[1]}` : '';
+                try {
+                    const r = await fetch(`${API}/api/food/batch`, { method: 'POST', headers: H, body: JSON.stringify({ date, meal_type: mealKey(), items: [{
+                        food_name: `${d.name} (da menu${label})`, serving_size: 1, calories: Math.round(d.est.kcal * f), protein: Math.round(d.est.protein * f * 10) / 10,
+                        carbs: Math.round(d.est.carbs * f * 10) / 10, fat: Math.round(d.est.fat * f * 10) / 10 }] }) });
+                    if (r.ok) { setAdded(prev => ({ ...prev, [key]: true })); onSaved && onSaved(); }
+                } catch {}
+            };
+
+            const Dish = ({ d, k, rank, worst }) => {
+                const f = frac[k] != null ? frac[k] : d.eat_fraction;
+                const kcal = Math.round(d.est.kcal * f);
+                const saved = Math.round(d.est.kcal * (1 - f));
+                return (
+                    <div className="glass p-4 space-y-3" style={worst ? { borderColor: '#D9A400' } : undefined}>
+                        <div className="flex items-start gap-3">
+                            <div className="w-9 h-9 rounded-lg flex items-center justify-center font-extrabold flex-shrink-0" style={{ background: worst ? '#FFD84D' : 'var(--ink)', color: worst ? '#0B0D10' : '#fff' }}>{worst ? '!' : rank}</div>
+                            <div className="flex-1 min-w-0">
+                                <div className="font-extrabold leading-tight">{d.name}</div>
+                                {d.translation && <div className="text-xs text-[var(--text-muted)]">{d.translation}</div>}
+                            </div>
+                            <span className="px-2 py-1 rounded-md text-[10px] font-extrabold uppercase tracking-wide flex-shrink-0" style={{ background: FIT_COLORS[d.fit], color: d.fit === 'accettabile' ? '#0B0D10' : '#fff' }}>{worst ? 'Meno peggio' : d.fit}</span>
+                        </div>
+                        <p className="text-sm text-[var(--text-secondary)]">{d.why}</p>
+                        <div>
+                            <div className="text-xs font-semibold text-[var(--text-muted)] mb-1">Quanto ne mangi</div>
+                            <div className="grid grid-cols-4 gap-1.5">
+                                {FRACTIONS.map(([v, lb]) => (
+                                    <button key={v} onClick={() => setFrac(prev => ({ ...prev, [k]: v }))} className="py-2 rounded-lg text-sm font-extrabold" style={{ border: `2px solid ${f === v ? 'var(--accent-green)' : 'var(--edge)'}`, background: f === v ? 'var(--accent-green-dim)' : 'transparent' }}>{lb}</button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="grid grid-cols-4 gap-2 text-center rounded-xl p-2" style={{ background: 'var(--bg-elevated)' }}>
+                            <div><div className="text-lg font-extrabold">{kcal}</div><div className="text-[10px] text-[var(--text-muted)]">kcal</div></div>
+                            <div><div className="text-lg font-extrabold" style={{ color: 'var(--accent-blue)' }}>{Math.round(d.est.protein * f)}</div><div className="text-[10px] text-[var(--text-muted)]">proteine g</div></div>
+                            <div><div className="text-lg font-extrabold" style={{ color: 'var(--accent-orange)' }}>{Math.round(d.est.carbs * f)}</div><div className="text-[10px] text-[var(--text-muted)]">carbo g</div></div>
+                            <div><div className="text-lg font-extrabold" style={{ color: 'var(--accent-red)' }}>{Math.round(d.est.fat * f)}</div><div className="text-[10px] text-[var(--text-muted)]">grassi g</div></div>
+                        </div>
+                        {(d.portion_advice || saved > 0) && <div className="text-sm font-semibold">{d.portion_advice}{f < 1 && ` (≈ −${saved} kcal)`}</div>}
+                        {d.tweaks.length > 0 && (
+                            <div>
+                                <div className="text-xs font-semibold text-[var(--text-muted)] mb-1">Come ordinarlo</div>
+                                <div className="flex flex-wrap gap-1.5">{d.tweaks.map((t, i) => <span key={i} className="px-2 py-1 rounded-md text-xs font-semibold" style={{ border: '2px solid var(--edge)' }}>{t}</span>)}</div>
+                            </div>
+                        )}
+                        <button onClick={() => addToDiary(k, d)} disabled={added[k]} className="w-full btn-primary py-3 text-sm disabled:opacity-60">{added[k] ? '✓ Aggiunto al diario' : `Ho ordinato questo · aggiungi ${kcal} kcal`}</button>
+                    </div>
+                );
+            };
+
+            return (
+                <div className="fixed inset-0 z-[300] flex flex-col" style={{ background: 'var(--bg-base)' }}>
+                    <div className="chat-head flex items-center justify-between px-4 py-3 flex-shrink-0 text-white">
+                        <div className="font-bold uppercase tracking-wide">🍴 Menu del ristorante</div>
+                        <button onClick={onClose} className="w-10 h-10 rounded-full glass-solid text-lg" aria-label="Chiudi">✕</button>
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-4" style={{ paddingBottom: 'calc(24px + var(--safe-bottom))' }}>
+                        <div className="max-w-xl mx-auto space-y-4">
+                            {error && <div className="sync-banner"><span>⚠️ {error}</span></div>}
+
+                            {(step === 'intro' || step === 'analyzing') && (
+                                <>
+                                    <div>
+                                        <h2 className="text-xl font-bold mb-1">Fotografa il menu</h2>
+                                        <p className="text-sm text-[var(--text-muted)]">Anche più pagine (fino a 3). Leggo i piatti e ti dico cosa ordinare per te.</p>
+                                    </div>
+                                    {ctx && (
+                                        <div className="glass p-4 space-y-1 text-sm">
+                                            <div className="text-xs font-extrabold uppercase tracking-widest text-[var(--text-muted)] mb-1">Ne tengo conto</div>
+                                            <div>🥗 Dieta: <b>{ctx.diet_label}</b>{ctx.restrictions ? <> · escludi: <b>{ctx.restrictions}</b></> : ''}</div>
+                                            <div>🍽️ Oggi hai mangiato <b>{ctx.eaten_kcal} kcal</b> e <b>{ctx.eaten_protein} g</b> di proteine</div>
+                                            <div>🎯 Ti restano <b>{ctx.remaining_kcal} kcal</b> e <b>{ctx.remaining_protein} g</b> di proteine: per {ctx.meal === 'cena' ? 'la cena' : ctx.meal === 'pranzo' ? 'il pranzo' : 'questo spuntino'} circa <b>{ctx.budget_kcal} kcal</b></div>
+                                            {ctx.plan && <div>⚖️ {ctx.plan}</div>}
+                                            <div className="text-xs text-[var(--text-muted)] pt-1">Per cambiare dieta o esclusioni vai in Profilo → Alimentazione.</div>
+                                        </div>
+                                    )}
+                                    <input ref={camRef} type="file" accept="image/*" capture="environment" onChange={e => { addFiles(e.target.files); e.target.value = ''; }} className="hidden" />
+                                    <input ref={galRef} type="file" accept="image/*" multiple onChange={e => { addFiles(e.target.files); e.target.value = ''; }} className="hidden" />
+                                    {images.length > 0 && (
+                                        <div className="grid grid-cols-3 gap-2">
+                                            {images.map((im, i) => (
+                                                <div key={i} className="relative rounded-xl overflow-hidden" style={{ border: '2px solid var(--edge)' }}>
+                                                    <img src={im} alt={`Pagina ${i + 1}`} className="w-full" style={{ height: 110, objectFit: 'cover' }} />
+                                                    <button onClick={() => setImages(prev => prev.filter((_, k) => k !== i))} className="absolute top-1 right-1 w-7 h-7 rounded-md text-white text-sm" style={{ background: 'rgba(0,0,0,0.65)' }} aria-label="Rimuovi">✕</button>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                    {images.length < 3 && (
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <button onClick={() => camRef.current && camRef.current.click()} className="btn-ghost py-4 rounded-xl flex flex-col items-center gap-1 text-sm"><Ico n="Camera" size="1.5em" /> Scatta</button>
+                                            <button onClick={() => galRef.current && galRef.current.click()} className="btn-ghost py-4 rounded-xl flex flex-col items-center gap-1 text-sm"><Ico n="Plus" size="1.5em" /> Dalla galleria</button>
+                                        </div>
+                                    )}
+                                    <input type="text" value={note} onChange={e => setNote(e.target.value)} maxLength={200} placeholder="Nota facoltativa (es. ho molta fame, qualcosa di leggero)" className="input-modern w-full px-4 py-3 text-sm" />
+                                    <button onClick={analyze} disabled={images.length === 0 || step === 'analyzing'} className="w-full btn-primary py-4 text-lg disabled:opacity-50">{step === 'analyzing' ? 'Leggo il menu...' : 'Cosa ordino?'}</button>
+                                </>
+                            )}
+
+                            {step === 'result' && res && (
+                                <>
+                                    <div className="glass p-3 text-sm flex flex-wrap gap-x-4 gap-y-1">
+                                        <span><b>{res.context.meal === 'cena' ? 'Cena' : res.context.meal === 'pranzo' ? 'Pranzo' : 'Spuntino'}</b>{res.restaurant_type ? ` · ${res.restaurant_type}` : ''}</span>
+                                        <span>budget ≈ <b>{res.context.budget_kcal} kcal</b></span>
+                                        <span>dieta: <b>{res.context.diet_label}</b></span>
+                                    </div>
+                                    {res.unreadable && <div className="sync-banner" style={{ display: 'block' }}>⚠️ Non riesco a leggere bene il menu. Prova una foto più vicina, ben illuminata e dritta.</div>}
+                                    {res.nothing_good && !res.unreadable && (
+                                        <div className="rounded-xl p-3" style={{ background: 'rgba(255,216,77,0.25)', border: '2px solid #D9A400' }}>
+                                            <div className="font-extrabold uppercase tracking-wide">Niente di ideale in questo menu</div>
+                                            <div className="text-sm mt-1">Succede. Ecco la scelta meno peggio e come renderla più sensata.</div>
+                                        </div>
+                                    )}
+                                    {res.recommendations.map((d, i) => <Dish key={'r' + i} d={d} k={'r' + i} rank={i + 1} />)}
+                                    {res.least_bad && <Dish d={res.least_bad} k="lb" worst />}
+                                    {res.avoid.length > 0 && (
+                                        <div className="glass p-4">
+                                            <div className="text-xs font-extrabold uppercase tracking-widest text-[var(--text-muted)] mb-2">Meglio evitare</div>
+                                            {res.avoid.map((a, i) => <div key={i} className="text-sm py-1"><b>{a.name}</b> <span className="text-[var(--text-muted)]">· {a.why}</span></div>)}
+                                        </div>
+                                    )}
+                                    {res.tips.length > 0 && (
+                                        <div className="glass p-4">
+                                            <div className="text-xs font-extrabold uppercase tracking-widest text-[var(--text-muted)] mb-2">Consigli per questo pasto</div>
+                                            {res.tips.map((t, i) => <div key={i} className="text-sm py-1">• {t}</div>)}
+                                        </div>
+                                    )}
+                                    <p className="text-xs text-[var(--text-muted)]">Sono stime da menu, con un errore tipico del 25% o più: ingredienti nascosti e porzioni cambiano da locale a locale. Se hai allergie chiedi sempre al personale. Una cena fuori ogni tanto va bene.</p>
+                                    <button onClick={() => { setStep('intro'); setRes(null); setImages([]); setAdded({}); setFrac({}); }} className="w-full btn-ghost py-3 rounded-xl">Nuovo menu</button>
+                                </>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
         // ==================== FOOD · RIEPILOGO (giorno / settimana / mese / anno) ====================
 
         const FoodStats = ({ token, refreshKey }) => {
@@ -2538,6 +2714,7 @@
             const [showGoalsModal, setShowGoalsModal] = useState(false);
             const [editGoals, setEditGoals] = useState({});
             const [showPhoto, setShowPhoto] = useState(false);
+            const [showMenu, setShowMenu] = useState(false);
             const [statsKey, setStatsKey] = useState(0);
             const containerRef = useRef(null);
             const searchTimeout = useRef(null);
@@ -2741,7 +2918,8 @@
                                     )}
                                     
                                     {/* Add Food Button */}
-                                    <button onClick={() => setShowPhoto(true)} className="w-full btn-primary py-4 rounded-2xl mb-4 text-lg">➕ Aggiungi</button>
+                                    <button onClick={() => setShowPhoto(true)} className="w-full btn-primary py-4 rounded-2xl mb-3 text-lg">➕ Aggiungi</button>
+                                    <button onClick={() => setShowMenu(true)} className="w-full btn-ghost py-3 rounded-2xl mb-4 text-sm flex items-center justify-center gap-2">🍴 Sono al ristorante: cosa ordino?</button>
                                     
                                     {/* Entries List */}
                                     <div className="glass-card rounded-2xl overflow-hidden">
@@ -2867,6 +3045,9 @@
                     </div>
                     
                     {/* Add Food Modal */}
+                    {showMenu && (
+                        <MenuAdvisor token={token} date={selectedDate} onClose={() => setShowMenu(false)} onSaved={() => { setStatsKey(k => k + 1); loadData(); }} />
+                    )}
                     {showPhoto && (
                         <FoodPhotoWizard token={token} date={selectedDate} onClose={() => setShowPhoto(false)}
                             onSaved={() => { setShowPhoto(false); setStatsKey(k => k + 1); loadData(); }} />
