@@ -5459,7 +5459,27 @@ Regole:
         burned_avg = round(sum(burned_vals) / len(burned_vals)) if burned_vals else None
         avg_kcal = round(total['kcal'] / tracked) if tracked else 0
 
+        # energia: metabolismo basale + attivita' (dal Garmin: totale - attive); se manca il Garmin, basale stimato con la formula
+        energy = None
+        days_m = [m for m in metrics if m.total_calories and m.total_calories > 800]
+        if days_m:
+            tot_avg = round(sum(m.total_calories for m in days_m) / len(days_m))
+            act_vals = [m.active_calories for m in days_m if m.active_calories is not None]
+            act_avg = round(sum(act_vals) / len(act_vals)) if act_vals else None
+            energy = {'source': 'garmin', 'days': len(days_m), 'total': tot_avg, 'active': act_avg,
+                      'basal': (tot_avg - act_avg) if act_avg is not None else None}
+        else:
+            try:
+                wrows = _weight_rows(current_user.id, 120)
+                wv = _trend_values(wrows)[-1] if wrows else None
+                bm = _bmr(current_user, wv) if wv else None
+            except Exception:
+                bm = None
+            if bm:
+                energy = {'source': 'formula', 'days': 0, 'total': None, 'active': None, 'basal': int(round(bm))}
+
         return jsonify({
+            'energy': energy,
             'period': period, 'start': start.isoformat(), 'end': end.isoformat(),
             'buckets': out_buckets,
             'chart_unit': 'kcal/giorno (media)' if period == 'year' else 'kcal',

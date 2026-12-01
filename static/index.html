@@ -2847,7 +2847,11 @@
                                 {macro('carbs', 'Carboidrati', 'var(--accent-orange)')}
                                 {macro('fat', 'Grassi', 'var(--accent-red)')}
                             </div>
-                            {stats.burned_avg && (
+                            {stats.energy && stats.energy.source === 'garmin' ? (
+                                <div className="glass p-4"><EnergyBlock energy={stats.energy} eaten={period === 'day' ? stats.totals.kcal : stats.averages.kcal} perDay={period !== 'day'} /></div>
+                            ) : stats.energy ? (
+                                <div className="glass p-4"><EnergyBlock energy={stats.energy} eaten={0} /></div>
+                            ) : stats.burned_avg && (
                                 <div className="glass p-4 flex justify-between items-center">
                                     <div><div className="text-xs text-[var(--text-muted)]">Bruciate (Garmin, media)</div><div className="text-xl font-bold" style={{ color: 'var(--accent-orange)' }}>{stats.burned_avg} kcal</div></div>
                                     {stats.balance_avg != null && <div className="text-right"><div className="text-xs text-[var(--text-muted)]">Bilancio medio</div><div className="text-xl font-bold" style={{ color: stats.balance_avg > 0 ? 'var(--accent-green)' : 'var(--accent-red)' }}>{stats.balance_avg > 0 ? '+' : ''}{stats.balance_avg} kcal</div></div>}
@@ -2855,6 +2859,85 @@
                             )}
                         </>
                     )}
+                </div>
+            );
+        };
+
+        // Energia: metabolismo basale + attivita' = calorie bruciate, e bilancio con quanto mangiato
+        const EnergyBlock = ({ energy, eaten, perDay }) => {
+            if (!energy) return null;
+            const { basal, active, total, source } = energy;
+            const bal = total != null && eaten ? eaten - total : null;
+            const tile = (lb, v, c, sub) => (
+                <div className="rounded-xl p-2 text-center" style={{ background: 'var(--bg-elevated)' }}>
+                    <div className="text-lg font-extrabold" style={{ color: c }}>{v != null ? Math.round(v).toLocaleString('it') : '–'}</div>
+                    <div className="text-[11px] font-semibold">{lb}</div>
+                    {sub && <div className="text-[10px] text-[var(--text-muted)]">{sub}</div>}
+                </div>
+            );
+            return (
+                <div className="space-y-2">
+                    <div className="text-xs font-semibold text-[var(--text-secondary)]">🔥 Calorie bruciate{perDay ? ' (media al giorno)' : ''}</div>
+                    <div className="grid grid-cols-3 gap-2">
+                        {tile('Basale', basal, 'var(--accent-blue)', 'a riposo')}
+                        {tile('Attività', active, 'var(--accent-orange)', 'movimento e sport')}
+                        {tile('Totale', total, 'var(--accent-green)', source === 'garmin' ? 'dal Garmin' : null)}
+                    </div>
+                    {bal != null && (
+                        <div className="flex items-center justify-between text-sm rounded-xl p-2" style={{ background: 'var(--bg-elevated)' }}>
+                            <span>Mangiate <b>{Math.round(eaten)}</b> − bruciate <b>{Math.round(total)}</b></span>
+                            <b style={{ color: bal > 0 ? 'var(--accent-orange)' : 'var(--accent-green)' }}>{bal > 0 ? '+' : ''}{Math.round(bal)} kcal {bal > 0 ? '(surplus)' : '(deficit)'}</b>
+                        </div>
+                    )}
+                    {source === 'formula' && <div className="text-[11px] text-[var(--text-muted)]">Basale stimato con la formula (peso, altezza, età). L'attività non è disponibile: sincronizza il Garmin per vederla.</div>}
+                    {source === 'garmin' && basal == null && <div className="text-[11px] text-[var(--text-muted)]">Il Garmin non ha dato il dettaglio attività/basale per questo periodo.</div>}
+                </div>
+            );
+        };
+
+        // Card "Ieri": riepilogo rapido di calorie e macro del giorno prima
+        const YesterdayCard = ({ token, refreshKey, onOpen }) => {
+            const y = new Date(Date.now() - 864e5).toISOString().split('T')[0];
+            const [st, setSt] = useState(null);
+            useEffect(() => {
+                let cancel = false;
+                fetch(`${API}/api/food/stats?period=day&date=${y}`, { headers: { 'Authorization': `Bearer ${token}` } })
+                    .then(r => r.ok ? r.json() : null).then(d => { if (!cancel) setSt(d); }).catch(() => {});
+                return () => { cancel = true; };
+            }, [token, refreshKey, y]);
+            if (!st) return null;
+            const kcal = Math.round(st.totals.kcal || 0), goal = st.goals.calories || 0;
+            const label = new Date(y + 'T12:00:00').toLocaleDateString('it', { weekday: 'long', day: 'numeric', month: 'long' });
+            const diff = goal ? kcal - goal : 0;
+            const pct = goal ? Math.min(100, Math.round(kcal / goal * 100)) : 0;
+            const meals = (st.buckets || []).filter(b => b.kcal > 0);
+            return (
+                <div className="glass-card p-4 rounded-2xl mb-4">
+                    <div className="flex items-center justify-between mb-2">
+                        <div className="text-sm font-semibold">🕘 Ieri <span className="font-normal text-[var(--text-muted)]">· {label}</span></div>
+                        <button onClick={() => onOpen(y)} className="text-xs font-semibold underline text-[var(--text-secondary)]">Apri il diario</button>
+                    </div>
+                    {kcal === 0 ? (
+                        <div className="text-sm text-[var(--text-muted)]">Ieri non hai registrato nessun pasto. Se vuoi puoi aggiungerlo ora dal diario di ieri.</div>
+                    ) : (
+                        <>
+                            <div className="flex items-end justify-between">
+                                <div><span className="text-2xl font-extrabold">{kcal}</span> <span className="text-sm text-[var(--text-muted)]">/ {goal} kcal</span></div>
+                                {goal ? <div className="text-xs font-bold" style={{ color: diff > goal * 0.1 ? '#E67300' : 'var(--accent-green)' }}>{diff > 0 ? '+' : ''}{diff} kcal {diff > 0 ? 'sopra' : 'sotto'} l'obiettivo</div> : null}
+                            </div>
+                            <div className="progress-track my-2"><div className="progress-fill" style={{ width: `${pct}%`, background: diff > goal * 0.1 ? '#E67300' : 'var(--accent-green)' }} /></div>
+                            <div className="grid grid-cols-3 gap-2 text-center">
+                                {[['Proteine', st.totals.protein, st.goals.protein, 'var(--accent-blue)'], ['Carbo', st.totals.carbs, st.goals.carbs, 'var(--accent-orange)'], ['Grassi', st.totals.fat, st.goals.fat, 'var(--accent-red)']].map(([lb, v, g, c]) => (
+                                    <div key={lb} className="rounded-xl p-2" style={{ background: 'var(--bg-elevated)' }}>
+                                        <div className="text-base font-extrabold" style={{ color: c }}>{Math.round(v || 0)} g</div>
+                                        <div className="text-[11px] text-[var(--text-muted)]">{lb}{g ? ` · obiettivo ${g}` : ''}</div>
+                                    </div>
+                                ))}
+                            </div>
+                            {meals.length > 0 && <div className="flex flex-wrap gap-2 mt-3">{meals.map(m => <span key={m.label} className="px-2 py-1 rounded-lg text-xs" style={{ background: 'var(--bg-elevated)' }}>{m.label} <b>{Math.round(m.kcal)}</b></span>)}</div>}
+                        </>
+                    )}
+                    {st.energy && <div className="mt-3 pt-3" style={{ borderTop: '1px solid var(--border)' }}><EnergyBlock energy={st.energy} eaten={kcal} /></div>}
                 </div>
             );
         };
@@ -3017,6 +3100,8 @@
                             
                             {activeTab === 'today' && (
                                 <>
+                                    {isToday && <YesterdayCard token={token} refreshKey={statsKey} onOpen={(d) => setSelectedDate(d)} />}
+
                                     {/* Calorie Progress */}
                                     <div className="glass-card p-4 rounded-2xl mb-4">
                                         <div className="flex justify-between items-center mb-2">
