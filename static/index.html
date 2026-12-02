@@ -3132,8 +3132,6 @@
                             
                             {activeTab === 'today' && (
                                 <>
-                                    {isToday && <YesterdayCard token={token} refreshKey={statsKey} onOpen={(d) => setSelectedDate(d)} />}
-
                                     {/* Calorie Progress */}
                                     <div className="glass-card p-4 rounded-2xl mb-4">
                                         <div className="flex justify-between items-center mb-2">
@@ -3228,6 +3226,7 @@
                                             </div>
                                         )}
                                     </div>
+                                    {isToday && <div className="mt-4"><YesterdayCard token={token} refreshKey={statsKey} onOpen={(d) => setSelectedDate(d)} /></div>}
                                 </>
                             )}
                             
