@@ -4493,6 +4493,17 @@ Rispondi SOLO con JSON, niente altro:
         def change(days):
             old = [r for r in rows if r.date <= date.today() - timedelta(days=days)]
             return round(w - trend[rows.index(old[-1])], 2) if old else None
+        # trend settimanale: media delle pesate per settimana (lun-dom), ultime 10, con variazione sulla settimana prima
+        wk = {}
+        for r in rows:
+            mon = r.date - timedelta(days=r.date.weekday())
+            wk.setdefault(mon, []).append(r.weight_kg)
+        weeks, prev = [], None
+        for mon in sorted(wk)[-10:]:
+            avg = round(sum(wk[mon]) / len(wk[mon]), 1)
+            weeks.append({'start': mon.isoformat(), 'avg': avg, 'n': len(wk[mon]), 'delta': round(avg - prev, 1) if prev is not None else None})
+            prev = avg
+        out['weekly'] = weeks
         out['change_7d'] = change(7)
         out['change_28d'] = change(28)
 
@@ -4907,6 +4918,7 @@ Rispondi SOLO con JSON, niente altro:
 Formato:
 {"restaurant_type": "tipo di locale in poche parole",
  "unreadable": false,
+ "read_dishes": ["TRASCRIZIONE: ogni piatto che leggi davvero nel menu, nome esatto come scritto, uno per voce"],
  "recommendations": [{"name": "nome ESATTO del piatto come scritto nel menu", "translation": "traduzione in italiano se il menu e' in un'altra lingua, altrimenti vuoto",
     "fit": "ottima" | "buona" | "accettabile", "why": "perche' e' adatto a LUI, in una frase concreta",
     "est": {"kcal": numero, "protein": g, "carbs": g, "fat": g},
@@ -4919,6 +4931,7 @@ Formato:
 REGOLE:
 - La dieta e le allergie sono ASSOLUTE: non consigliare MAI un piatto che le viola, nemmeno come 'meno peggio'. Se un ingrediente nascosto e' dubbio (brodo di carne, gelatina, strutto, acciughe, salsa Worcestershire, formaggi con caglio animale per vegani), segnalalo in tweaks come domanda da fare al cameriere. Se nel menu non c'e' nulla di compatibile, lascia recommendations vuoto, nothing_good true, e in tips spiega cosa chiedere di adattare.
 - Scegli in base a: calorie che gli restano per questo pasto (budget), proteine che gli mancano, cosa ha gia' mangiato oggi (bilancia: se ha fatto pasta a pranzo, stasera meglio proteine e verdure), ora del giorno e obiettivo di peso.
+- NON INVENTARE MAI: consiglia SOLO piatti scritti nel menu, con il nome ESATTO e gli ingredienti che il menu dichiara. Non unire due piatti, non sostituire o aggiungere ingredienti (se il menu dice 'tagliatelle verdure' non e' 'tagliatelle ai funghi'). Ogni name delle raccomandazioni deve comparire identico in read_dishes. Se un ingrediente non e' scritto, non darlo per presente. Cambi possibili vanno solo in tweaks come richiesta al cameriere.
 - Massimo 3 raccomandazioni, dalla migliore. Dai numeri concreti.
 - nothing_good vale true solo se nessun piatto compatibile sta entro il budget con una porzione ragionevole. In quel caso compila comunque least_bad e usa eat_fraction e portion_advice per dire quanto lasciarne (es. 'solo pizza e poche calorie: mangiane meta' e lascia i bordi).
 - Tono gentile, senza colpevolizzare e senza moralismi. Non consigliare MAI di saltare il pasto, di digiunare o porzioni da fame: un pasto completo resta sopra circa 350 kcal. Mangiare fuori ogni tanto va bene.
@@ -5026,6 +5039,17 @@ REGOLE:
             except Exception:
                 parsed = {}
         recs = [x for x in (_clean_dish(d) for d in (parsed.get('recommendations') or [])[:3]) if x]
+        # anti-invenzione: un piatto consigliato deve stare nella trascrizione del menu (tutte le parole del nome)
+        import re as _rr
+        _words = lambda s: set(w for w in _rr.findall(r"[a-zà-ù]{3,}", str(s).lower()) if w not in ('con', 'alla', 'alle', 'agli', 'dei', 'del', 'della', 'delle', 'the', 'and', 'with'))
+        read_sets = [_words(x) for x in (parsed.get('read_dishes') or []) if x]
+        if read_sets:
+            def _in_menu(d):
+                w = _words(d['name'])
+                return not w or any(w <= rs for rs in read_sets)
+            recs = [d for d in recs if _in_menu(d)]
+            if parsed.get('least_bad') and isinstance(parsed['least_bad'], dict) and not _in_menu({'name': str(parsed['least_bad'].get('name') or '')}):
+                parsed['least_bad'] = None
         least = _clean_dish(parsed.get('least_bad')) if parsed.get('least_bad') else None
         avoid_list = [{'name': str(a.get('name') or '')[:100], 'why': str(a.get('why') or '')[:200]} for a in (parsed.get('avoid') or [])[:3] if isinstance(a, dict) and a.get('name')]
         # controllo di sicurezza sui nomi: cio' che viola dieta o esclusioni finisce fra i piatti da evitare
