@@ -3784,9 +3784,9 @@
                                 <>
                                     <div className="today-grid">
                                         <div className="today-tile" style={{ '--tile-color': 'var(--accent-green)' }}>
-                                            <div className="today-label">Peso</div>
-                                            <div className="today-value">{d.trend_kg.toFixed(1)}<span className="today-unit">kg</span></div>
-                                            <div className="today-sub">ultima {d.latest} kg</div>
+                                            <div className="today-label">Ultima pesata</div>
+                                            <div className="today-value">{Number(d.latest).toFixed(1)}<span className="today-unit">kg</span></div>
+                                            <div className="today-sub">tendenza {d.trend_kg.toFixed(1)} kg (media che toglie acqua e sale)</div>
                                         </div>
                                         <div className="today-tile" style={{ '--tile-color': 'var(--accent-blue)' }}>
                                             <div className="today-label">7 giorni</div>
