@@ -1734,12 +1734,12 @@
                     values = data.data.map(d => config.getData(d));
                 }
                 
-                const datasets = [{ data: values, borderColor: config.color, backgroundColor: gradient, fill: true, tension: 0.4, pointRadius: 0, borderWidth: 2 }];
+                const datasets = [{ data: values, borderColor: config.color, backgroundColor: gradient, fill: true, tension: 0.25, cubicInterpolationMode: 'monotone', spanGaps: true, pointRadius: 0, borderWidth: 2 }];
                 if (config.refLine && !data.intraday) datasets.push({ data: values.map(() => config.refLine), borderColor: 'rgba(255,255,255,0.15)', borderDash: [5, 3], pointRadius: 0, borderWidth: 1, fill: false });
                 
                 chartRef.current = new Chart(ctx, {
                     type: 'line', data: { labels, datasets },
-                    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { grid: { color: 'rgba(255,255,255,0.03)' }, ticks: { color: 'rgba(255,255,255,0.3)', maxTicksLimit: 6, font: { size: 9 } } }, y: { grid: { color: 'rgba(255,255,255,0.03)' }, ticks: { color: 'rgba(255,255,255,0.3)', font: { size: 9 } } } } }
+                    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { grid: { color: 'rgba(255,255,255,0.03)' }, ticks: { color: 'rgba(255,255,255,0.3)', maxTicksLimit: 6, font: { size: 9 } } }, y: { beginAtZero: ['steps', 'sleep'].includes(activeChart), grid: { color: 'rgba(255,255,255,0.03)' }, ticks: { color: 'rgba(255,255,255,0.3)', font: { size: 9 } } } } }
                 });
                 return () => chartRef.current?.destroy();
             }, [data, activeChart, config, period]);
